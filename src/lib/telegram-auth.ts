@@ -9,6 +9,12 @@ const encoder = new TextEncoder();
 /** How long a login is accepted before the member must open the Mini App again. */
 const MAX_AUTH_AGE_SECONDS = 60 * 60;
 
+/**
+ * The Login Widget signs its payload when the widget is rendered, so a page left
+ * open all day still logs in. Telegram documents one day as the acceptable age.
+ */
+const MAX_WIDGET_AGE_SECONDS = 60 * 60 * 24;
+
 /** How long the signed session cookie stays valid. */
 export const SESSION_TTL_SECONDS = 60 * 60 * 12;
 
@@ -29,11 +35,9 @@ export type VerifiedInitData = {
 };
 
 export type Session = {
-  /** Absent for Google sign-in, which has no Telegram identity. */
   telegramUserId?: number;
   memberId: string;
   memberName: string;
-  provider?: "telegram" | "google";
   exp: number;
 };
 
@@ -102,6 +106,49 @@ export async function verifyInitData(initData: string, botToken: string, now = n
   return { user, authDate };
 }
 
+/**
+ * Verifies a Telegram Login Widget payload, the browser counterpart of the Mini
+ * App login.
+ *
+ * The signature scheme differs from initData in two ways: the key is the plain
+ * SHA-256 digest of the bot token rather than an HMAC keyed with "WebAppData",
+ * and the payload is a flat set of fields (`id`, `first_name`, `username`,
+ * `auth_date`, ...) with no `user` JSON blob.
+ */
+export async function verifyLoginWidget(
+  payload: Record<string, unknown>,
+  botToken: string,
+  now = new Date()
+): Promise<VerifiedInitData | null> {
+  const fields = Object.entries(payload)
+    .filter(([key, value]) => key !== "hash" && value !== undefined && value !== null)
+    .map(([key, value]) => `${key}=${String(value)}`)
+    .sort();
+  const hash = payload.hash;
+  if (typeof hash !== "string" || fields.length === 0) return null;
+
+  const secretKey = await crypto.subtle.digest("SHA-256", encoder.encode(botToken));
+  const computed = toHex(await hmacSha256(secretKey, fields.join("\n")));
+  if (!constantTimeEqual(computed, hash)) return null;
+
+  const authDate = Number(payload.auth_date);
+  if (!Number.isFinite(authDate)) return null;
+  if (now.getTime() / 1000 - authDate > MAX_WIDGET_AGE_SECONDS) return null;
+
+  const id = Number(payload.id);
+  if (!Number.isSafeInteger(id)) return null;
+
+  return {
+    authDate,
+    user: {
+      id,
+      first_name: typeof payload.first_name === "string" ? payload.first_name : undefined,
+      last_name: typeof payload.last_name === "string" ? payload.last_name : undefined,
+      username: typeof payload.username === "string" ? payload.username : undefined
+    }
+  };
+}
+
 /** Signs `value` as `base64url(payload).base64url(hmac)` for cookie transport. */
 export async function signValue(value: string, secret: string): Promise<string> {
   const payload = base64UrlEncode(value);
@@ -140,7 +187,6 @@ export async function readSessionCookie(value: string | undefined, secret: strin
     if (!session || typeof session.memberId !== "string" || !session.memberId) return null;
     if (typeof session.memberName !== "string") return null;
     if (session.telegramUserId !== undefined && !Number.isSafeInteger(session.telegramUserId)) return null;
-    if (session.provider !== undefined && session.provider !== "telegram" && session.provider !== "google") return null;
     if (!Number.isFinite(session.exp) || session.exp <= Math.floor(Date.now() / 1000)) return null;
     return session;
   } catch {

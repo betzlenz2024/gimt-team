@@ -14,16 +14,6 @@ create table if not exists public.team_registrations (
   updated_at timestamptz not null default now()
 );
 
--- Google sign-in resolves a verified Google account to a member by email. The
--- column is nullable and starts empty, so enabling Google login does not open
--- the dashboard to every Google account: only members an admin has linked can
--- sign in. The unique index is on lower(email) so a member cannot be claimed
--- twice by casing variants.
-alter table public.team_registrations add column if not exists email text;
-
-create unique index if not exists team_registrations_email_key
-  on public.team_registrations (lower(email))
-  where email is not null;
 
 create table if not exists public.time_logs (
   id uuid primary key default gen_random_uuid(),
@@ -166,7 +156,6 @@ create table if not exists public.proof_of_work_submissions (
 create index if not exists proof_of_work_reminders_member_date_idx on public.proof_of_work_reminders(member_id, work_date_utc);
 create index if not exists proof_of_work_reminders_status_send_idx on public.proof_of_work_reminders(status, send_at_utc);
 create index if not exists proof_of_work_submissions_member_date_idx on public.proof_of_work_submissions(member_id, work_date_utc);
-
 
 create table if not exists public.telegram_groups (
   telegram_chat_id bigint primary key,
@@ -325,7 +314,6 @@ create index if not exists support_tickets_assigned_member_idx on public.support
 create index if not exists support_ticket_messages_ticket_idx on public.support_ticket_messages(ticket_id, created_at);
 create index if not exists support_ticket_events_ticket_idx on public.support_ticket_events(ticket_id, created_at);
 
-
 alter table if exists public.support_tickets
   add column if not exists scheduled_member_id text,
   add column if not exists scheduled_member_name text,
@@ -335,7 +323,6 @@ alter table if exists public.support_tickets
   add column if not exists covered_for_member_name text;
 create index if not exists support_tickets_scheduled_member_idx on public.support_tickets(scheduled_member_id, created_at desc);
 create index if not exists support_tickets_covered_for_member_idx on public.support_tickets(covered_for_member_id, created_at desc);
-
 
 alter table if exists public.support_tickets
   add column if not exists pending_follow_up_at timestamptz;

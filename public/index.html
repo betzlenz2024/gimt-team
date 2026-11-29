@@ -31,9 +31,7 @@
             <button id="telegram-login-btn" type="button" class="hidden px-2.5 py-1 rounded border border-sky-500/60 bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-200 font-medium hover:bg-sky-100 dark:hover:bg-sky-900/70">
               Log in with Telegram
             </button>
-            <a id="google-login-btn" href="/api/web/members?auth=google" class="hidden px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium hover:bg-slate-100 dark:hover:bg-slate-700">
-              Continue with Google
-            </a>
+            <div id="telegram-widget-slot" class="hidden"></div>
             <span id="telegram-identity" class="hidden items-center gap-1.5">
               <span class="text-emerald-600 dark:text-emerald-400 font-medium" id="telegram-identity-name"></span>
               <button id="telegram-logout-btn" type="button" class="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800" title="Disconnect">
@@ -54,7 +52,7 @@
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="proof">Proof of Work</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="tickets">Support Tickets</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="ticket-search">Ticket Search</button>
-        <button class="tab-btn hidden" role="tab" aria-selected="false" data-tab="pages" id="pages-tab-btn">Pages</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="pages" id="pages-tab-btn">Pages</button>
         <button class="tab-btn hidden" role="tab" aria-selected="false" data-tab="member" id="member-tab-btn">Member Profile</button>
       </nav>
     </header>
@@ -95,7 +93,7 @@
             <h3 class="home-directory-title text-xl font-bold text-slate-950 dark:text-white">Team Directory</h3>
             <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Choose a member to review their Proof of Work submissions.</p>
             <p class="mt-2 text-[11px] text-slate-500 dark:text-slate-400">Default range: last 7 days · customize from the profile</p>
-            <button type="button" id="home-pages-btn" class="home-pages-btn hidden">📄 Open Pages</button>
+            <button type="button" id="home-pages-btn" class="home-pages-btn">📄 Open Pages</button>
           </div>
           <div id="home-members-grid" class="home-members-grid">
             <p class="text-sm text-slate-500 dark:text-slate-400">Loading team members…</p>

@@ -203,7 +203,11 @@ export async function fetchJson(path) {
     const deployHint = r.status === 404 && path.startsWith("/api/")
       ? " (API route not found. On Netlify, make sure netlify.toml and netlify/functions are deployed from the repository root; on Vercel, make sure the /api folder is included.)"
       : "";
-    throw new Error(`${path} → ${r.status}${deployHint}`);
+    const error = new Error(`${path} → ${r.status}${deployHint}`);
+    // Callers that react to a specific status (401 for a signed-out reader)
+    // should not have to parse the message.
+    error.status = r.status;
+    throw error;
   }
   const body = await r.json();
   if (body && body.ok === false) throw new Error(body.error || "Request failed");
