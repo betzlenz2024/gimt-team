@@ -1,22 +1,15 @@
-// Identity-only login for the dashboard: Telegram inside a Mini App, Google in
-// an ordinary browser.
+// Identity-only Telegram login for the dashboard.
 //
-// The Telegram button appears only inside a Mini App (window.Telegram.WebApp
+// The button only appears inside a Telegram Mini App (window.Telegram.WebApp
 // with non-empty initData), and that initData is re-verified on the server with
-// the bot token. The Google button is a plain link to the server-side OAuth
-// start, so no Google SDK is loaded and no token ever reaches the page.
+// the bot token, so the identity cannot be forged. Opening the site in an
+// ordinary browser shows the session it already has, or nothing: there is no
+// second way in, and no OAuth client to publish or explain to anyone.
 
 import { $ } from "./utils.js";
 
 const AUTH_ENDPOINT = "/api/web/members?auth=";
 const TELEGRAM_SDK_URL = "https://telegram.org/js/telegram-web-app.js";
-
-const AUTH_ERROR_MESSAGES = {
-  not_member: "That Google account is not linked to a registered team member.",
-  expired: "That sign-in expired. Please try again.",
-  failed: "Google sign-in failed. Please try again.",
-  unconfigured: "Google sign-in is not configured on this deployment."
-};
 
 function tg() {
   return window.Telegram?.WebApp;
@@ -78,31 +71,36 @@ async function postAuth(mode, body) {
   return { ok: response.ok, status: response.status, payload };
 }
 
-let miniApp = false;
 let lastIdentity;
 
-/**
- * Paints the header for either state. Telegram login only works inside the Mini
- * App and Google login only works in a real browser tab, so exactly one button
- * is offered.
- */
-function render(state, name) {
+function showIdentity(name) {
   const container = $("#telegram-auth");
   const loginBtn = $("#telegram-login-btn");
-  const googleBtn = $("#google-login-btn");
   const identity = $("#telegram-identity");
   const nameEl = $("#telegram-identity-name");
   if (!container || !identity || !nameEl) return;
 
-  const connected = state === "connected";
   container.classList.remove("hidden");
   container.classList.add("flex");
-  identity.classList.toggle("hidden", !connected);
-  identity.classList.toggle("inline-flex", connected);
-  loginBtn?.classList.toggle("hidden", connected || !miniApp);
-  googleBtn?.classList.toggle("hidden", connected || miniApp);
-  if (connected) nameEl.textContent = `✅ Connected as ${name}`;
-  emitIdentity(connected ? name : null);
+  loginBtn?.classList.add("hidden");
+  identity.classList.remove("hidden");
+  identity.classList.add("inline-flex");
+  nameEl.textContent = `✅ Connected as ${name}`;
+  emitIdentity(name);
+}
+
+function showLogin() {
+  const container = $("#telegram-auth");
+  const loginBtn = $("#telegram-login-btn");
+  const identity = $("#telegram-identity");
+  if (!container || !loginBtn || !identity) return;
+
+  container.classList.remove("hidden");
+  container.classList.add("flex");
+  identity.classList.add("hidden");
+  identity.classList.remove("inline-flex");
+  loginBtn.classList.remove("hidden");
+  emitIdentity(null);
 }
 
 /** Subscribers hear about identity changes; `null` means signed out. */
@@ -156,7 +154,7 @@ async function login() {
 
   const { ok, payload } = await postAuth("login", { initData });
   if (ok && payload?.connected) {
-    render("connected", payload.connected.member_name);
+    showIdentity(payload.connected.member_name);
     return;
   }
 
@@ -166,46 +164,26 @@ async function login() {
 
 async function logout() {
   await postAuth("logout");
-  render("signed-out");
-}
-
-/** A failed Google login comes back as ?auth_error=<code>; show it, then clean the URL. */
-function reportAuthError() {
-  const params = new URLSearchParams(window.location.search);
-  const code = params.get("auth_error");
-  if (!code) return;
-
-  params.delete("auth_error");
-  const query = params.toString();
-  window.history.replaceState({}, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
-  alert(AUTH_ERROR_MESSAGES[code] || "Sign-in failed. Please try again.");
+  showLogin();
 }
 
 export async function initAuth() {
   const container = $("#telegram-auth");
   if (!container) return;
 
-  reportAuthError();
-
   $("#telegram-login-btn")?.addEventListener("click", login);
   $("#telegram-logout-btn")?.addEventListener("click", logout);
-  const googleBtn = $("#google-login-btn");
-  if (googleBtn) googleBtn.href = `${AUTH_ENDPOINT}google&next=${encodeURIComponent(window.location.pathname)}`;
 
   const name = await loadSession();
   if (name) {
-    render("connected", name);
+    showIdentity(name);
     return;
   }
 
-  // Offer Google right away: an ordinary browser is the common case, and it
-  // should not wait on telegram.org. If init data shows up the page is a Mini
-  // App after all, and the buttons swap.
-  render("signed-out");
-
+  // No session yet. Only offer login inside the Mini App: the SDK is loaded on
+  // demand, so wait for it and for the init data the Telegram client hands the
+  // iframe before deciding this is an ordinary browser.
   await loadTelegramSdk();
-  if (await waitForInitData()) {
-    miniApp = true;
-    render("signed-out");
-  }
+  if (!(await waitForInitData())) return;
+  showLogin();
 }

@@ -1,5 +1,5 @@
 import { TEAM_SCHEDULE } from "../../src/lib/team-schedule.js";
-import { findRegistrationByEmail, findRegistrationByUser, getMemberProfile, listMemberProfiles, listRegistrations } from "../../src/lib/repository.js";
+import { findRegistrationByUser, getMemberProfile, listMemberProfiles, listRegistrations } from "../../src/lib/repository.js";
 import {
   buildPageTree,
   collectDescendantIds,
@@ -27,16 +27,6 @@ import {
   verifyInitData,
   type Session
 } from "../../src/lib/telegram-auth.js";
-import {
-  OAUTH_COOKIE,
-  OAUTH_COOKIE_PATH,
-  buildAuthorizeUrl,
-  createPendingLogin,
-  exchangeCodeForGoogleIdentity,
-  isGoogleLoginConfigured,
-  readPendingLogin,
-  sanitizeNextPath
-} from "../../src/lib/google-auth.js";
 
 function sendJson(response: any, statusCode: number, payload: unknown) {
   response.statusCode = statusCode;
@@ -104,38 +94,6 @@ function setSessionCookie(response: any, value: string, maxAge: number) {
   appendCookie(response, parts.join("; "));
 }
 
-/**
- * The pending-login cookie holds the PKCE verifier. Lax is deliberate: the
- * callback arrives as a top-level GET navigation from Google, and a None cookie
- * would also be sent on cross-site subrequests for no benefit.
- */
-function setOAuthCookie(response: any, value: string, maxAge: number) {
-  const parts = [
-    `${OAUTH_COOKIE}=${encodeURIComponent(value)}`,
-    `Path=${OAUTH_COOKIE_PATH}`,
-    "HttpOnly",
-    "SameSite=Lax",
-    `Max-Age=${maxAge}`
-  ];
-  if (isHttpsDeployment()) parts.push("Secure");
-  appendCookie(response, parts.join("; "));
-}
-
-function redirect(response: any, location: string) {
-  response.statusCode = 302;
-  response.setHeader("location", location);
-  response.setHeader("cache-control", "no-store");
-  response.end("");
-}
-
-/** The public origin of this deployment, for the OAuth redirect_to. */
-function requestOrigin(request: any): string {
-  const host = String(request.headers?.["x-forwarded-host"] ?? request.headers?.host ?? request.headers?.Host ?? "").split(",")[0].trim();
-  if (!host) return "";
-  const proto = String(request.headers?.["x-forwarded-proto"] ?? "").split(",")[0].trim() || (host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https");
-  return `${proto}://${host}`;
-}
-
 async function readJsonBody(request: any): Promise<Record<string, unknown> | null> {
   if (request.body && typeof request.body === "object") return request.body as Record<string, unknown>;
 
@@ -169,7 +127,7 @@ async function handleAuth(request: any, response: any, mode: string): Promise<bo
     sendJson(response, 200, {
       ok: true,
       connected: session
-        ? { member_id: session.memberId, member_name: session.memberName, provider: session.provider ?? "telegram" }
+        ? { member_id: session.memberId, member_name: session.memberName }
         : null
     });
     return true;
@@ -202,75 +160,16 @@ async function handleAuth(request: any, response: any, mode: string): Promise<bo
         telegramUserId: verified.user.id,
         memberId: registration.member_id,
         memberName: registration.member_name,
-        provider: "telegram",
         exp
       },
       secret
     );
     setSessionCookie(response, cookie, SESSION_TTL_SECONDS);
-    sendJson(response, 200, { ok: true, connected: { member_id: registration.member_id, member_name: registration.member_name, provider: "telegram" } });
+    sendJson(response, 200, { ok: true, connected: { member_id: registration.member_id, member_name: registration.member_name } });
     return true;
   }
 
   return false;
-}
-
-/**
- * Starts a Google login: sets the PKCE verifier cookie and hands the browser to
- * Supabase, which brokers the Google consent screen and returns to the callback
- * below. Kept as a redirect (not JSON) so the button can be a plain link.
- */
-async function handleGoogleStart(request: any, response: any, url: URL): Promise<void> {
-  const secret = getSessionSecret();
-  const origin = requestOrigin(request);
-  if (!secret || !origin || !isGoogleLoginConfigured()) {
-    redirect(response, "/?auth_error=unconfigured");
-    return;
-  }
-
-  const { cookie, challenge, maxAge } = await createPendingLogin(sanitizeNextPath(url.searchParams.get("next")), secret);
-  setOAuthCookie(response, cookie, maxAge);
-  redirect(response, buildAuthorizeUrl(`${origin}/api/web/members?auth=google-callback`, challenge));
-}
-
-/**
- * Completes the Google login. The code is useless without the verifier from the
- * signed cookie, and the verified email must already belong to a registered
- * member, so an arbitrary Google account cannot open the dashboard.
- */
-async function handleGoogleCallback(request: any, response: any, url: URL): Promise<void> {
-  const secret = getSessionSecret();
-  const pending = secret ? await readPendingLogin(readCookie(request, OAUTH_COOKIE), secret) : null;
-  const code = url.searchParams.get("code") ?? "";
-
-  if (!pending) {
-    redirect(response, "/?auth_error=expired");
-    return;
-  }
-  if (!secret || !code) {
-    redirect(response, "/?auth_error=failed");
-    return;
-  }
-
-  const identity = await exchangeCodeForGoogleIdentity(code, pending.verifier);
-  if (!identity) {
-    redirect(response, "/?auth_error=failed");
-    return;
-  }
-
-  const registration = await findRegistrationByEmail(getSupabase(), identity.email);
-  if (!registration) {
-    redirect(response, "/?auth_error=not_member");
-    return;
-  }
-
-  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
-  const cookie = await createSessionCookie(
-    { memberId: registration.member_id, memberName: registration.member_name, provider: "google", exp },
-    secret
-  );
-  setSessionCookie(response, cookie, SESSION_TTL_SECONDS);
-  redirect(response, sanitizeNextPath(pending.next));
 }
 
 /** The signed session, or null when the request has no valid login. */
@@ -527,14 +426,6 @@ export default async function handler(request: any, response: any) {
     }
 
     const authMode = url.searchParams.get("auth");
-    if (authMode === "google") {
-      await handleGoogleStart(request, response, url);
-      return;
-    }
-    if (authMode === "google-callback") {
-      await handleGoogleCallback(request, response, url);
-      return;
-    }
     if (authMode === "me" || authMode === "logout" || authMode === "login") {
       if (await handleAuth(request, response, authMode)) return;
     }

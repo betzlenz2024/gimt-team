@@ -29,11 +29,9 @@ export type VerifiedInitData = {
 };
 
 export type Session = {
-  /** Absent for Google sign-in, which has no Telegram identity. */
   telegramUserId?: number;
   memberId: string;
   memberName: string;
-  provider?: "telegram" | "google";
   exp: number;
 };
 
@@ -140,7 +138,6 @@ export async function readSessionCookie(value: string | undefined, secret: strin
     if (!session || typeof session.memberId !== "string" || !session.memberId) return null;
     if (typeof session.memberName !== "string") return null;
     if (session.telegramUserId !== undefined && !Number.isSafeInteger(session.telegramUserId)) return null;
-    if (session.provider !== undefined && session.provider !== "telegram" && session.provider !== "google") return null;
     if (!Number.isFinite(session.exp) || session.exp <= Math.floor(Date.now() / 1000)) return null;
     return session;
   } catch {

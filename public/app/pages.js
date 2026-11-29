@@ -40,6 +40,36 @@ function pagesState() {
   return state.pages;
 }
 
+/** The list came back 401: reading needs a session, editing needs a login. */
+let signedOut = false;
+
+function isSignInError(error) {
+  if (error?.status === 401) return true;
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /sign in/i.test(message);
+}
+
+/**
+ * The Pages tab is visible to everyone now, so a visitor without a session has
+ * to be told how to get one instead of staring at "Could not load pages: 401".
+ */
+function renderSignedOut() {
+  signedOut = true;
+  const sidebar = $("#pages-sidebar-tree");
+  if (sidebar) {
+    sidebar.innerHTML = '<p class="pg-sidebar-empty">Sign in with Telegram from the bot to see and create pages here. A shared page still opens from its own link.</p>';
+  }
+  const newPage = $("#pages-new-root");
+  if (newPage) newPage.classList.add("hidden");
+  renderEditor();
+}
+
+function clearSignedOut() {
+  signedOut = false;
+  const newPage = $("#pages-new-root");
+  if (newPage) newPage.classList.remove("hidden");
+}
+
 function newBlock(type, extra = {}) {
   return { id: crypto.randomUUID(), type, text: "", ...extra };
 }
@@ -173,10 +203,15 @@ async function fetchAndApplyPages() {
       pagesState().pages = data.pages || [];
       pagesState().tree = data.tree || [];
       pagesState().loaded = true;
+      clearSignedOut();
       renderSidebar();
       return;
     } catch (error) {
       pagesState().loaded = false;
+      if (isSignInError(error)) {
+        renderSignedOut();
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       if (container) {
         container.innerHTML =
@@ -425,7 +460,9 @@ function renderEditor() {
   if (!container) return;
   const current = pagesState().current;
   if (!current) {
-    container.innerHTML = '<div class="pg-empty">Select a page on the left, or create a new one.</div>';
+    container.innerHTML = signedOut
+      ? '<div class="pg-empty">Pages are read-only here until you sign in from the Telegram bot. Open the dashboard from the bot to create or edit a page.</div>'
+      : '<div class="pg-empty">Select a page on the left, or create a new one.</div>';
     return;
   }
 
