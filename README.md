@@ -16,18 +16,20 @@ When `PUBLIC_BASE_URL` is set, the bot's DM dashboard keyboard gains an **🌐 O
 
 Telegram only allows `web_app` buttons in **private chats**, so the row is added to the DM keyboard only. Group keyboards (`groupTimeInKeyboard`, `groupTimeOutKeyboard`, `groupProofOfWorkKeyboard`) never carry it; every `dashboardKeyboard()` call site is a DM.
 
-For the Mini App to open on Telegram Web and Desktop, the domain must be registered with BotFather: `/setdomain` → your deployment host (for example `gimtteam.vercel.app`). Mobile works without it.
+For the Mini App to open on Telegram Web and Desktop, the domain must be registered with BotFather: `/setdomain` → your deployment host (for example `gimtteam.vercel.app`). Mobile works without it. The same registration is what makes the browser login widget accept the site, so it is set once for both.
 
 ### Telegram login (identity only)
 
-The dashboard header shows a **Log in with Telegram** button, but only when the page is opened as a Telegram Mini App — that is, from a bot button that uses `web_app`. In a normal browser `window.Telegram.WebApp.initData` is empty, so that button is hidden; open the dashboard from the bot to sign in. Telegram is the only way in: there is no second identity provider. The WebApp SDK is loaded on demand (from `auth.js`) rather than from a script tag, so a slow or unreachable `telegram.org` cannot delay the dashboard.
+Telegram is the only way in: no second identity provider, no password, no OAuth client to publish. There are two entry points, and both end at the same signed session cookie.
 
-Clicking it sends `initData` to `/api/web/members?auth=login`, which:
+**Inside the Mini App.** The header shows a **Log in with Telegram** button when the page is opened from a bot button that uses `web_app`. Clicking it sends `initData` to `/api/web/members?auth=login`, which:
 
 1. verifies the payload against the bot token with HMAC-SHA-256 (`secret_key = HMAC_SHA256(bot_token, "WebAppData")`),
 2. rejects payloads older than one hour (replay protection),
 3. requires the Telegram user to be a registered team member (`team_registrations`), and
 4. sets an `HttpOnly` signed session cookie (`gimt_session`, 12 hours).
+
+**In a normal browser.** Nothing is typed: `auth.js` renders Telegram's own **Login Widget** in the header. `GET /api/web/members?auth=widget-config` reports the bot's `@username` (fetched once per instance through `getMe` and cached, so the token never reaches the page); the widget then hands its signed payload to the page, which posts it to `POST /api/web/members?auth=widget`. That payload is keyed with `SHA-256(bot_token)` instead of the Mini App's key, carries flat fields instead of a `user` JSON blob, and stays valid for a day. The roster check and the cookie are identical in both flows.
 
 The cookie is `SameSite=None; Secure` on HTTPS hosts. Telegram Web and Desktop render the Mini App inside a cross-site iframe, and a `Lax` cookie is not sent there, so login would appear to succeed and every later call would return 401. Because a `None` cookie also travels on cross-site requests, mutating calls (anything but GET/HEAD/OPTIONS) are refused with 403 when their `Origin` does not match the request host.
 
@@ -223,7 +225,9 @@ The dashboard lives in the [`public/`](public) folder and is served as a static 
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/web/members` | Static team roster + registration state (used to populate the member filter). |
-| `GET /api/web/members?auth=me` | The signed-in member and provider, or `connected: null`. |
+| `GET /api/web/members?auth=me` | The signed-in member, or `connected: null`. |
+| `GET /api/web/members?auth=widget-config` | The bot's `@username` for the login widget. |
+| `POST /api/web/members?auth=widget` | Verifies a login-widget payload and sets the session cookie. |
 | `GET /api/web/members?resource=pages&action=…` | Hierarchical pages API. See [Hierarchical pages](#hierarchical-pages). |
 | `GET /api/web/activity?member_id=&action=&limit=` | Paginated `activity_logs` rows, newest first. |
 | `GET /api/web/group-stats?member_id=&telegram_chat_id=&from=&to=&limit=` | `group_message_stats` rows enriched with Telegram group names, group list, per-member totals, and per-group totals. |
@@ -232,7 +236,7 @@ The dashboard lives in the [`public/`](public) folder and is served as a static 
 `/privacy.html` and `/terms.html` are static pages linked from the dashboard footer. They describe what the dashboard stores, the session cookie and how to have records removed.
 
 The dashboard is mostly read-only and public. The exception is login
-(`?auth=me|login|logout`) and the pages API: the pages list needs a signed session
+(`?auth=me|login|logout|widget|widget-config`) and the pages API: the list needs a signed session
 cookie, and the pages API additionally limits edits to the page's creator. The
 Pages tab stays visible without a session and says how to sign in, so the feature
 never looks missing. Anything else sensitive should

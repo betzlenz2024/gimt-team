@@ -1,15 +1,18 @@
-// Identity-only Telegram login for the dashboard.
+// Identity-only Telegram login for the dashboard, in two shapes.
 //
-// The button only appears inside a Telegram Mini App (window.Telegram.WebApp
-// with non-empty initData), and that initData is re-verified on the server with
-// the bot token, so the identity cannot be forged. Opening the site in an
-// ordinary browser shows the session it already has, or nothing: there is no
-// second way in, and no OAuth client to publish or explain to anyone.
+// Inside a Telegram Mini App the page receives `Telegram.WebApp.initData` and
+// posts it to `?auth=login`. In an ordinary browser it renders Telegram's own
+// Login Widget, whose payload goes to `?auth=widget`. Both are signed with the
+// bot token and re-verified on the server, so the identity cannot be forged and
+// no OAuth client or password ever enters the picture.
 
 import { $ } from "./utils.js";
 
 const AUTH_ENDPOINT = "/api/web/members?auth=";
 const TELEGRAM_SDK_URL = "https://telegram.org/js/telegram-web-app.js";
+const TELEGRAM_WIDGET_URL = "https://telegram.org/js/telegram-widget.js?22";
+/** Name the widget calls back into; it must exist on `window` before it loads. */
+const WIDGET_CALLBACK = "__gimtTelegramAuth";
 
 function tg() {
   return window.Telegram?.WebApp;
@@ -83,6 +86,7 @@ function showIdentity(name) {
   container.classList.remove("hidden");
   container.classList.add("flex");
   loginBtn?.classList.add("hidden");
+  slot()?.classList.add("hidden");
   identity.classList.remove("hidden");
   identity.classList.add("inline-flex");
   nameEl.textContent = `✅ Connected as ${name}`;
@@ -101,6 +105,89 @@ function showLogin() {
   identity.classList.remove("inline-flex");
   loginBtn.classList.remove("hidden");
   emitIdentity(null);
+}
+
+/**
+ * A browser tab, after a sign-out, or when the Mini App path did not apply:
+ * Telegram's widget is the whole login UI there, so the button that only works
+ * inside the Mini App stays hidden.
+ */
+function showBrowserLogin() {
+  const container = $("#telegram-auth");
+  const loginBtn = $("#telegram-login-btn");
+  const identity = $("#telegram-identity");
+  if (!container || !loginBtn || !identity) return;
+
+  container.classList.remove("hidden");
+  container.classList.add("flex");
+  identity.classList.add("hidden");
+  identity.classList.remove("inline-flex");
+  loginBtn.classList.add("hidden");
+  if (widgetMounted) slot()?.classList.remove("hidden");
+  emitIdentity(null);
+}
+
+function slot() {
+  return $("#telegram-widget-slot");
+}
+
+let widgetMounted = false;
+
+/**
+ * Renders the Telegram Login Widget. The bot's username is not exposed to the
+ * frontend anywhere else, so it is asked for. A missing username (no bot token,
+ * or telegram.org unreachable) leaves the Mini App button as the fallback.
+ */
+async function mountWidget() {
+  const slotEl = slot();
+  if (!slotEl || widgetMounted) return widgetMounted;
+
+  let username = null;
+  try {
+    const response = await fetch(`${AUTH_ENDPOINT}widget-config`, { headers: { accept: "application/json" }, credentials: "same-origin" });
+    const payload = await response.json();
+    username = payload?.bot_username ?? null;
+  } catch (_error) {
+    username = null;
+  }
+
+  if (!username) {
+    showLogin();
+    return false;
+  }
+
+  // The widget calls this by name from its iframe.
+  window[WIDGET_CALLBACK] = (user) => { onWidgetAuth(user); };
+
+  const script = document.createElement("script");
+  script.async = true;
+  script.src = TELEGRAM_WIDGET_URL;
+  script.setAttribute("data-telegram-login", username);
+  script.setAttribute("data-size", "medium");
+  script.setAttribute("data-onauth", `${WIDGET_CALLBACK}(user)`);
+  // telegram.org unreachable: an empty slot would leave the header with no
+  // login UI at all, so fall back to the button that explains the bot route.
+  script.addEventListener("error", () => {
+    widgetMounted = false;
+    slotEl.classList.add("hidden");
+    showLogin();
+  });
+  slotEl.appendChild(script);
+
+  widgetMounted = true;
+  showBrowserLogin();
+  return true;
+}
+
+/** The widget handed back a signed payload: swap it for a session cookie. */
+async function onWidgetAuth(user) {
+  if (!user) return;
+  const { ok, payload } = await postAuth("widget", user);
+  if (ok && payload?.connected) {
+    showIdentity(payload.connected.member_name);
+    return;
+  }
+  alert(payload?.error || "Telegram login failed. Try again.");
 }
 
 /** Subscribers hear about identity changes; `null` means signed out. */
@@ -164,7 +251,8 @@ async function login() {
 
 async function logout() {
   await postAuth("logout");
-  showLogin();
+  if (widgetMounted) showBrowserLogin();
+  else showLogin();
 }
 
 export async function initAuth() {
@@ -180,10 +268,13 @@ export async function initAuth() {
     return;
   }
 
-  // No session yet. Only offer login inside the Mini App: the SDK is loaded on
-  // demand, so wait for it and for the init data the Telegram client hands the
-  // iframe before deciding this is an ordinary browser.
+  // No session yet. The SDK is loaded on demand, so wait for it and for the
+  // init data the Telegram client hands the iframe before deciding whether this
+  // is a Mini App. In a plain browser, render the Login Widget instead.
   await loadTelegramSdk();
-  if (!(await waitForInitData())) return;
-  showLogin();
+  if (await waitForInitData()) {
+    showLogin();
+    return;
+  }
+  await mountWidget();
 }

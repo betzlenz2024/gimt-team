@@ -9,7 +9,7 @@
 // is gone - from the API and from the dashboard source.
 
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
@@ -37,6 +37,10 @@ global.fetch = async (input) => {
   if (url.pathname.startsWith("/auth/v1/")) {
     authCalls.push(url.pathname);
     return jsonResponse({ error: "unexpected auth call" }, 500);
+  }
+
+  if (url.host === "api.telegram.org" && url.pathname.endsWith("/getMe")) {
+    return jsonResponse({ ok: true, result: { id: 123456, username: "gimt_team_bot", is_bot: true } });
   }
 
   if (url.pathname === "/rest/v1/team_registrations") {
@@ -96,6 +100,22 @@ function initData(fields, { botToken = BOT_TOKEN } = {}) {
   const hash = createHmac("sha256", secretKey).update(dataCheckString).digest("hex");
   params.set("hash", hash);
   return params.toString();
+}
+
+/** Signs a Login Widget payload: key = SHA-256(bot token), fields sorted. */
+function widgetPayload(fields, { botToken = BOT_TOKEN } = {}) {
+  const dataCheckString = Object.entries(fields)
+    .map(([key, value]) => `${key}=${value}`)
+    .sort()
+    .join("\n");
+  const secretKey = createHash("sha256").update(botToken).digest();
+  return { ...fields, hash: createHmac("sha256", secretKey).update(dataCheckString).digest("hex") };
+}
+
+const WIDGET_USER = { id: 555001, first_name: "Betz", username: "betz", auth_date: 0 };
+
+function freshWidgetPayload(overrides = {}) {
+  return widgetPayload({ ...WIDGET_USER, auth_date: Math.floor(Date.now() / 1000), ...overrides });
 }
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -196,6 +216,60 @@ test("logout clears the cookie", async () => {
   const raw = Array.isArray(header) ? header[0] : header;
   assert.match(raw, new RegExp(`^${SESSION_COOKIE}=;`));
   assert.match(raw, /Max-Age=0/);
+});
+
+test("the Login Widget signs a browser visitor in", async () => {
+  register();
+  const response = await call("/api/web/members?auth=widget", { method: "POST", body: freshWidgetPayload() });
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json().connected, { member_id: "betz", member_name: "Betz" });
+  const header = response.getHeader("set-cookie");
+  const raw = Array.isArray(header) ? header[0] : header;
+  assert.match(raw, new RegExp(`^${SESSION_COOKIE}=`));
+  assert.match(raw, /HttpOnly/);
+});
+
+test("a widget payload signed with another bot token is refused", async () => {
+  register();
+  const forged = widgetPayload(
+    { ...WIDGET_USER, auth_date: Math.floor(Date.now() / 1000) },
+    { botToken: "999999:someone-elses-bot" }
+  );
+  const response = await call("/api/web/members?auth=widget", { method: "POST", body: forged });
+  assert.equal(response.statusCode, 401);
+  assert.equal(response.getHeader("set-cookie"), undefined);
+});
+
+test("a widget payload older than a day is refused", async () => {
+  register();
+  const stale = freshWidgetPayload({ auth_date: Math.floor(Date.now() / 1000) - 60 * 60 * 48 });
+  const response = await call("/api/web/members?auth=widget", { method: "POST", body: stale });
+  assert.equal(response.statusCode, 401);
+});
+
+test("a widget login from an account off the roster is refused", async () => {
+  registrations = [];
+  const response = await call("/api/web/members?auth=widget", { method: "POST", body: freshWidgetPayload() });
+  assert.equal(response.statusCode, 403);
+});
+
+test("the widget config hands out the bot username, never the token", async () => {
+  const response = await call("/api/web/members?auth=widget-config");
+  assert.equal(response.statusCode, 200);
+  const body = response.json();
+  assert.equal(body.bot_username, "gimt_team_bot");
+  assert.equal(JSON.stringify(body).includes(BOT_TOKEN), false);
+});
+
+test("the dashboard renders the Telegram widget in a browser", () => {
+  const auth = readFileSync(new URL("../public/app/auth.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="telegram-widget-slot"/);
+  assert.match(auth, /telegram-widget\.js/);
+  assert.match(auth, /data-telegram-login/);
+  assert.match(auth, /auth=widget/);
+  assert.equal(/client_secret|access_token/i.test(auth), false);
 });
 
 test("Google sign-in is gone: no OAuth redirect, no Supabase auth call", async () => {

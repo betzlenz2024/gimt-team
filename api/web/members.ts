@@ -25,6 +25,7 @@ import {
   getSessionSecret,
   readSessionCookie,
   verifyInitData,
+  verifyLoginWidget,
   type Session
 } from "../../src/lib/telegram-auth.js";
 
@@ -133,6 +134,15 @@ async function handleAuth(request: any, response: any, mode: string): Promise<bo
     return true;
   }
 
+  // The Login Widget renders in a browser and embeds the bot's public name,
+  // which no frontend env var carries, so the server reports it.
+  if (mode === "widget-config") {
+    const botToken = getBotToken();
+    const username = botToken ? await getBotUsername(botToken) : null;
+    sendJson(response, 200, { ok: true, bot_username: username });
+    return true;
+  }
+
   if (mode === "login") {
     const botToken = getBotToken();
     if (!botToken || !secret) {
@@ -148,28 +158,72 @@ async function handleAuth(request: any, response: any, mode: string): Promise<bo
       return true;
     }
 
-    const registration = await findRegistrationByUser(getSupabase(), verified.user.id);
-    if (!registration) {
-      sendJson(response, 403, { ok: false, error: "This Telegram account is not a registered team member." });
+    await grantSession(response, secret, verified.user.id);
+    return true;
+  }
+
+  // Browser login: the Login Widget hands its signed payload to the page, which
+  // forwards it here. Same roster check, same cookie as the Mini App.
+  if (mode === "widget") {
+    const botToken = getBotToken();
+    if (!botToken || !secret) {
+      sendJson(response, 503, { ok: false, error: "Login is not configured (missing TELEGRAM_BOT_TOKEN)." });
       return true;
     }
 
-    const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
-    const cookie = await createSessionCookie(
-      {
-        telegramUserId: verified.user.id,
-        memberId: registration.member_id,
-        memberName: registration.member_name,
-        exp
-      },
-      secret
-    );
-    setSessionCookie(response, cookie, SESSION_TTL_SECONDS);
-    sendJson(response, 200, { ok: true, connected: { member_id: registration.member_id, member_name: registration.member_name } });
+    const body = await readJsonBody(request);
+    const verified = body ? await verifyLoginWidget(body, botToken) : null;
+    if (!verified) {
+      sendJson(response, 401, { ok: false, error: "Telegram login could not be verified. Try again." });
+      return true;
+    }
+
+    await grantSession(response, secret, verified.user.id);
     return true;
   }
 
   return false;
+}
+
+/** Sets the session cookie for a verified Telegram account, or refuses it. */
+async function grantSession(response: any, secret: string, telegramUserId: number): Promise<void> {
+  const registration = await findRegistrationByUser(getSupabase(), telegramUserId);
+  if (!registration) {
+    sendJson(response, 403, { ok: false, error: "This Telegram account is not a registered team member." });
+    return;
+  }
+
+  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
+  const cookie = await createSessionCookie(
+    {
+      telegramUserId,
+      memberId: registration.member_id,
+      memberName: registration.member_name,
+      exp
+    },
+    secret
+  );
+  setSessionCookie(response, cookie, SESSION_TTL_SECONDS);
+  sendJson(response, 200, { ok: true, connected: { member_id: registration.member_id, member_name: registration.member_name } });
+}
+
+/**
+ * The bot's `@username`, which the Login Widget embeds. Cached for the life of
+ * the instance because it never changes. An empty string records a failed
+ * lookup, so a broken token is not retried on every page load either.
+ */
+let cachedBotUsername: string | null = null;
+
+async function getBotUsername(botToken: string): Promise<string | null> {
+  if (cachedBotUsername !== null) return cachedBotUsername || null;
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${botToken}/getMe`);
+    const body = (await response.json()) as { ok?: boolean; result?: { username?: string } };
+    cachedBotUsername = body?.ok && typeof body.result?.username === "string" ? body.result.username : "";
+  } catch {
+    cachedBotUsername = "";
+  }
+  return cachedBotUsername || null;
 }
 
 /** The signed session, or null when the request has no valid login. */
@@ -426,7 +480,13 @@ export default async function handler(request: any, response: any) {
     }
 
     const authMode = url.searchParams.get("auth");
-    if (authMode === "me" || authMode === "logout" || authMode === "login") {
+    if (
+      authMode === "me" ||
+      authMode === "logout" ||
+      authMode === "login" ||
+      authMode === "widget" ||
+      authMode === "widget-config"
+    ) {
       if (await handleAuth(request, response, authMode)) return;
     }
 
