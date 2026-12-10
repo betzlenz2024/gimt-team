@@ -1972,14 +1972,15 @@ table.pg-table-editing td { padding: 0; }
 }
 
 @media (min-width: 900px) {
-  .pg-ai { align-items: center; padding: 24px; }
+  .pg-ai { align-items: center; padding: 16px; }
   .pg-ai-sheet {
-    width: min(100%, 46rem);
-    height: min(90dvh, 54rem);
+    width: min(100%, 96rem);
+    height: min(94dvh, 72rem);
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
     box-shadow: 0 30px 60px rgb(15 23 42 / 0.28);
   }
+  .pg-ai-input { max-height: 40vh; }
 }
 
 body.pg-ai-open { overflow: hidden; }
@@ -2109,3 +2110,15 @@ body.pg-ai-open .pg-ai-fab { display: none; }
 .pg-ai-op-anchor { color: rgb(71 85 105); font-style: italic; }
 .pg-ai-op-arrow { margin: 0 6px; color: rgb(148 163 184); }
 .pg-ai-op-after { font-weight: 600; }
+
+/* The sheet is wide on a desktop; a line of text that wide is hard to read, so
+   the conversation keeps to a column. This sits after the bubble rules because
+   `.pg-ai-turn-ai { max-width: 100% }` would otherwise win on equal specificity. */
+@media (min-width: 900px) {
+  .pg-ai-transcript > *,
+  .pg-ai-composer > * {
+    width: 100%;
+    max-width: 76ch;
+    margin-inline: auto;
+  }
+}
