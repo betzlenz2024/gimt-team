@@ -204,7 +204,8 @@ export function buildAiSystemPrompt(): string {
     '19. "targetPath" is how a month and a week are addressed: ["November 2026", "Week 4: November 24–30"]. Use the exact titles from the tree when they exist. When they do not, use "<Month> <Year>" for the month and "Week <N>: <Month> <first day>–<last day>" for the week, with the real dates. At most three titles.',
     '20. If the instruction asks for a report but names no month and no week, and no page is open, do not guess and do not pick a page: put "Which month and week should this report go to?" in "questions" and return empty "blocks". When the moderator answers, write the report and set "targetPath" from the answer.',
     '21. Every link in the instruction must appear in the report as [text](url), in the section it belongs to: a support, dashboard or report link under section 1, a vault, contract or explorer link under section 4. Never drop a link, never shorten a url and never invent one.',
-    '22. A reference report is the shape to match: the same sections, the same depth (a section that fills three sentences there does not drop to one here) and the same definitions for the same metrics. Its figures and facts are not yours — only what the instruction states goes into the new report.',
+    '22. A reference report or the house example is the shape to match: the same sections, the same depth (a section that fills three sentences there does not drop to one here) and the same definitions for the same metrics. Their figures, names, dates and links are not yours — only what the instruction states goes into the new report.',
+    '23. General elaboration is allowed and expected where the instruction is thin: what a moderator does with a support ticket, what a vault or a ledger is for, what is still pending, why a figure matters. Write it in general terms. Never add a number, a name, a date, a link or an outcome the instruction does not state.',
   ].join("\n");
 }
 
@@ -536,6 +537,8 @@ export function buildAiUserPrompt(input: {
   pinnedPath?: string | null;
   referencePage?: Page | null;
   referencePath?: string | null;
+  /** The house example, when there is no earlier report page to copy. */
+  exampleReport?: string | null;
   pageOutline?: string | null;
   subpageText?: string | null;
   history?: AiChatMessage[];
@@ -557,6 +560,13 @@ export function buildAiUserPrompt(input: {
   const referenceOutline = input.referencePage ? pageBlockOutline(input.referencePage) : "";
   const reference = referenceOutline
     ? `Reference report (read-only — match its depth and section detail, never its figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
+    : "";
+
+  const example = input.exampleReport
+    ? [
+        "House example — a finished weekly report from this team. Copy its depth, its section detail and the way it defines metrics. Its figures, names, dates and links belong to another week: use only what the instruction states.",
+        input.exampleReport
+      ].join("\n")
     : "";
 
   const subpages = input.subpageText ?? "";
@@ -588,6 +598,8 @@ export function buildAiUserPrompt(input: {
     subpages,
     "",
     reference,
+    "",
+    example,
     "",
     input.pinnedPath ? 'Write into that page: "patch" if the instruction changes specific lines, "append" for a new section, "replace" to rewrite it.' : "",
     history,
@@ -992,6 +1004,7 @@ export async function requestAiDraft(input: {
   pinnedPath?: string | null;
   referencePage?: Page | null;
   referencePath?: string | null;
+  exampleReport?: string | null;
   pageOutline?: string | null;
   subpageText?: string | null;
   history?: AiChatMessage[];

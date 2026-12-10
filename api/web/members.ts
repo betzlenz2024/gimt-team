@@ -43,6 +43,7 @@ import {
   type DraftTarget,
   type PageCandidate
 } from "../../src/lib/ai-assistant.js";
+import { REPORT_EXAMPLE } from "../../src/lib/report-example.js";
 import { applyBlockOperations, findBlockById, type BlockOperation } from "../../src/lib/page-blocks.js";
 import {
   consumeAiDraft,
@@ -740,6 +741,10 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         openPageId: outlinedPageId,
         referencePage: openReferencePage ?? previousReportPage,
         referencePath,
+        // The tree does not always have week pages to copy: a month whose weeks
+        // are blocks inside one page has nothing to read, so the house example
+        // is what keeps the report from collapsing to a sentence per section.
+        exampleReport: openReferencePage || previousReportPage ? null : REPORT_EXAMPLE,
         pageOutline,
         subpageText,
         history

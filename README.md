@@ -520,6 +520,18 @@ Three rules keep the result from coming out thin:
 A page the moderator opened and named explicitly still wins over the previous
 report: that choice is deliberate.
 
+When the tree has no earlier report page to copy — a month whose weeks are
+blocks inside one page has no week pages — the assistant falls back to a
+**house example**: one finished report kept in `src/lib/report-example.ts`. It is
+marked as another week's, so its figures, names, dates and links stay out of the
+new report, but its depth and its metric definitions are always in front of the
+model. Update that file when the house style changes.
+
+Rule 23 is what makes the depth possible at all: general elaboration is allowed
+(what a moderator does with a support ticket, what a vault or ledger is for,
+what is still pending), as long as no number, name, date, link or outcome is
+invented.
+
 ### How long a report takes
 
 Writing a report is a slow request — the model emits a few thousand tokens —
