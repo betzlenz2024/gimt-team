@@ -497,6 +497,28 @@ sent again as blocks for the named page.
 
 Week numbers, dates and clock times are not treated as report figures, so
 "week 4 of november" is no longer demanded back from the draft as a metric.
+Neither are the section numbers of the template ("1. Moderation & Community
+Health") or written dates ("November 24–30", "november 15 to 21").
+
+### How long a report takes
+
+Writing a report is a slow request — the model emits a few thousand tokens —
+so the browser waits 120 seconds for it, while every other request still gives
+up after 20.
+
+The serverless function is capped at **60 seconds** (`vercel.json`), and one
+generation is given 50 of them: enough to answer with an error before the
+platform kills the function. There is no retry, because a second attempt would
+run past the cap and the browser would hear nothing at all.
+
+A generation that runs over returns a plain message instead of a hang:
+
+> The assistant took longer than 50s and was stopped. Try again, or send a
+> shorter instruction.
+
+On a Netlify deployment the same call is impossible: synchronous functions there
+are killed at 26 seconds, so long reports need a Vercel deployment (or a
+background function).
 
 ### Limits
 

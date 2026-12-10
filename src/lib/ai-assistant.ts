@@ -63,7 +63,18 @@ const MAX_OUTLINE_TEXT = 1200;
 const MAX_OPERATIONS = 40;
 const MAX_TARGET_PATH_DEPTH = 3;
 const MAX_TARGET_PATH_TITLE = 120;
-const REQUEST_TIMEOUT_MS = 60000;
+/**
+ * How long one generation may take. The serverless function is capped at 60s,
+ * so this leaves room to answer with an error instead of being killed. A retry
+ * would double the wall time and blow that budget, so there is exactly one
+ * attempt: the client waits 120s and always hears back from the server.
+ */
+const DEFAULT_AI_REQUEST_TIMEOUT_MS = 50000;
+
+function aiRequestTimeoutMs(): number {
+  const configured = Number(process.env.AI_REQUEST_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_AI_REQUEST_TIMEOUT_MS;
+}
 
 export function getAiApiKey(): string | undefined {
   return optionalEnv("OPENAI_API_KEY") || optionalEnv("AI_API_KEY");
@@ -918,9 +929,16 @@ export async function requestAiDraft(input: {
           ]
         })
       },
-      { timeoutMs: REQUEST_TIMEOUT_MS, retries: 1 }
+      { timeoutMs: aiRequestTimeoutMs(), retries: 0 }
     );
   } catch (error) {
+    const aborted = error instanceof Error && error.name === "AbortError";
+    if (aborted) {
+      throw new AiAssistantError(
+        `The assistant took longer than ${Math.round(aiRequestTimeoutMs() / 1000)}s and was stopped. `
+        + "Try again, or send a shorter instruction."
+      );
+    }
     throw new AiAssistantError(
       `Could not reach the assistant: ${error instanceof Error ? error.message : String(error)}`
     );
