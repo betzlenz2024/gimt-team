@@ -1,5 +1,5 @@
 import { TEAM_SCHEDULE } from "../../src/lib/team-schedule.js";
-import { clearAiMessages, listAiMessages, recordAiExchange } from "../../src/lib/ai-messages.js";
+import { AI_REPORT_TEXT_LIMIT, clearAiMessages, listAiMessages, recordAiReport } from "../../src/lib/ai-messages.js";
 import { findRegistrationByUser, getMemberProfile, listMemberProfiles, listRegistrations } from "../../src/lib/repository.js";
 import {
   buildPageTree,
@@ -30,6 +30,7 @@ import {
   countContentBlocks,
   pageOutlineText,
   prioritiseOutlineRows,
+  blocksPlainText,
   pagePlainText,
   normaliseHistory,
   requestAiDraft,
@@ -742,11 +743,6 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       payload.questions.length === 0 &&
       payload.reply
     ) {
-      await recordAiExchange(db, {
-        memberId: session.memberId,
-        instruction,
-        reply: payload.reply
-      });
       sendJson(response, 200, { ok: true, needsInput: false, reply: payload.reply });
       return;
     }
@@ -755,11 +751,6 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       const questions = payload.questions.length > 0
         ? payload.questions
         : ["I need a little more detail before I can write this report."];
-      await recordAiExchange(db, {
-        memberId: session.memberId,
-        instruction,
-        reply: payload.reply || `The assistant needs more detail: ${questions.join(" ")}`
-      });
       sendJson(response, 200, { ok: true, needsInput: true, questions });
       return;
     }
@@ -832,12 +823,22 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       blocks: operation.op === "insert_after" ? operation.blocks : []
     }));
 
-    // The draft is part of the conversation: "ano yung report na ginawa mo?"
-    // has to be answerable after a refresh, when the preview is long gone.
-    await recordAiExchange(db, {
+    // Only a written report is logged, and what is logged is the report itself:
+    // "ano yung ginawa mong report?" has to be answerable after the preview is gone.
+    const reportText = target.mode === "patch"
+      ? previewOperations
+        .map((operation) => operation.op === "update"
+          ? `${operation.before} → ${operation.after}`
+          : operation.op === "delete"
+            ? `Remove: ${operation.before}`
+            : `Insert after ${operation.before || "the top"}:\n${blocksPlainText(operation.blocks)}`)
+        .join("\n")
+      : blocksPlainText(payload.blocks, AI_REPORT_TEXT_LIMIT);
+
+    await recordAiReport(db, {
       memberId: session.memberId,
       instruction,
-      reply: payload.reply || `I drafted ${target.mode === "create" ? "a new page" : "content"} for this.`,
+      report: reportText,
       summary: payload.summary || payload.title || null,
       pageId: target.pageId,
       draftId: row.id

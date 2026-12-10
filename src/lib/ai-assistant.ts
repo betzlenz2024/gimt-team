@@ -292,12 +292,11 @@ export function pageOutlineText(pages: AiOutlinePage[], maxLines = AI_OUTLINE_MA
   return [...lines.slice(0, maxLines), `…and ${lines.length - maxLines} more pages`].join("\n");
 }
 
-/** Flatten a page's blocks to plain text so the model can see what is already there. */
-export function pagePlainText(page: Page | null, limit = MAX_CONTEXT_LENGTH): string {
-  if (!page) return "";
+/** Blocks as plain text: what the content says, without ids or markup. */
+export function blocksPlainText(blocks: PageBlock[], limit = MAX_CONTEXT_LENGTH): string {
   const lines: string[] = [];
-  const walk = (blocks: PageBlock[]) => {
-    for (const block of blocks) {
+  const walk = (list: PageBlock[]) => {
+    for (const block of list) {
       if (block.type === "table" && block.table) {
         for (const row of block.table.rows) lines.push(`| ${row.join(" | ")} |`);
       } else if (block.text) {
@@ -306,9 +305,15 @@ export function pagePlainText(page: Page | null, limit = MAX_CONTEXT_LENGTH): st
       if (block.children?.length) walk(block.children);
     }
   };
-  walk(page.content);
+  walk(blocks);
   const text = lines.join("\n").trim();
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
+}
+
+/** Flatten a page's blocks to plain text so the model can see what is already there. */
+export function pagePlainText(page: Page | null, limit = MAX_CONTEXT_LENGTH): string {
+  if (!page) return "";
+  return blocksPlainText(page.content, limit);
 }
 
 function clip(value: string, limit: number): string {
