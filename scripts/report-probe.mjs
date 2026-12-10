@@ -95,8 +95,11 @@ measure("B instruction + house example", await requestAiDraft({ ...base, example
 measure("C instruction + previous report", await requestAiDraft({ ...base, referencePage, referencePath: "November 2026" }));
 // The month page holds the four weeks. The app hands their text to the model,
 // so the probe does too: without it the summary has nothing to summarise.
+// A real week page is shorter than the example, which is one long week. Four
+// full copies is 30,000 characters and the call times out at 150 seconds.
+const weekBlocks = blocksOf(NOVEMBER).slice(0, 12);
 const weeks = ["Week 1: November 3–9", "Week 2: November 10–16", "Week 3: November 17–23", "Week 4: November 24–30"].map(
-  (title) => ({ title, link: null, blocks: blocksOf(NOVEMBER) })
+  (title) => ({ title, link: null, blocks: weekBlocks })
 );
 const monthSubpageText = subpageContextText("November 2026", weeks);
 console.log(`\nmonth subpage text: ${monthSubpageText.length} chars`);
