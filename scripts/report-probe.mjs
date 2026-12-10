@@ -77,9 +77,10 @@ const measure = (label, payload) => {
     .map((block) => (block.type === "table" ? block.table.rows.map((row) => row.join(" | ")).join("\n") : block.text ?? ""))
     .join("\n");
   const sections = payload.blocks.filter((block) => block.type === "heading" && block.level === 3).length;
+  const h2 = payload.blocks.filter((block) => block.type === "heading" && block.level === 2).length;
   const links = (text.match(/https?:\/\/\S+/g) ?? []).length;
   console.log(`\n### ${label}`);
-  console.log(`chars=${text.length} sections=${sections} links=${links} tables=${payload.blocks.filter((b) => b.type === "table").length} definitions=${/Metric Definitions/i.test(text)}`);
+  console.log(`chars=${text.length} h3=${sections} h2=${h2} links=${links} tables=${payload.blocks.filter((b) => b.type === "table").length} definitions=${/Metric Definitions/i.test(text)} monthly=${/Monthly Overview/i.test(text) && /Monthly Highlights/i.test(text) && /Challenges/i.test(text)}`);
   console.log(`reply: ${(payload.reply ?? "").slice(0, 160)}`);
   console.log("-----8<-----");
   console.log(text.slice(0, 6000));
@@ -91,3 +92,12 @@ const base = { instruction: INSTRUCTION, page: null, candidates: [], openPageId:
 measure("A instruction only", await requestAiDraft({ ...base }));
 measure("B instruction + house example", await requestAiDraft({ ...base, exampleReport: REPORT_EXAMPLE }));
 measure("C instruction + previous report", await requestAiDraft({ ...base, referencePage, referencePath: "November 2026" }));
+measure(
+  "D monthly summary + the month page",
+  await requestAiDraft({
+    ...base,
+    instruction: "gawa mo monthly summary ng november",
+    referencePage,
+    referencePath: "November 2026"
+  })
+);
