@@ -219,6 +219,14 @@ function buildHistory() {
   return messages.slice(-12);
 }
 
+/** Grow the composer to fit what was typed; CSS caps the height and adds the scroll. */
+function autoGrowInput() {
+  if (!inputEl) return;
+  inputEl.style.height = "auto";
+  const border = inputEl.offsetHeight - inputEl.clientHeight;
+  inputEl.style.height = `${inputEl.scrollHeight + border}px`;
+}
+
 function renderComposer() {
   const button = $("#pg-ai-send");
   const disabled = busy || !status?.configured;
@@ -279,7 +287,10 @@ async function generate() {
   // Built before the new turn is pushed, so the instruction is not sent twice.
   const history = buildHistory();
   pushTurn({ kind: "user", text: instruction });
-  if (inputEl) inputEl.value = "";
+  if (inputEl) {
+    inputEl.value = "";
+    inputEl.style.height = "";
+  }
   busy = true;
   renderComposer();
   try {
@@ -314,7 +325,10 @@ async function applyDraft(turnId) {
     const data = await postJson(`${AI_API}&action=apply`, { draftId: turn.draft.id });
     turn.state = "applied";
     turn.appliedTo = turn.draft.pagePath || turn.draft.pageTitle || data.page?.title || "";
-    if (inputEl) inputEl.value = "";
+    if (inputEl) {
+      inputEl.value = "";
+      inputEl.style.height = "";
+    }
     renderTranscript();
     await loadPages();
     if (data.page?.id) await openPage(data.page.id);
@@ -349,6 +363,7 @@ function wireEvents() {
     targetPageId = selectEl.value;
     renderComposer();
   });
+  inputEl?.addEventListener("input", () => autoGrowInput());
   inputEl?.addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
