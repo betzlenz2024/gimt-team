@@ -392,6 +392,12 @@ that names one is dropped like any other unknown id, and a patch made only of
 them is refused. The preview says where the shape came from, and a page owned by
 someone else is never used as a reference.
 
+The assistant opens from a **✨ Assistant** toggle on the Pages tab: a full-screen
+sheet on a phone, a centred column on a desktop. The transcript inside it is
+display-only — the model is stateless, so each request carries the instruction
+and one page, and earlier turns are never re-sent. `Esc`, the ✕, the backdrop and
+the phone's back gesture all close it without losing the session.
+
 It can also edit what is already on a page. If the instruction changes specific
 lines, the draft is a **patch**: a list of `update`, `delete` and `insert_after`
 operations against block ids from the page it was shown, previewed as
@@ -440,7 +446,7 @@ Other rules worth knowing:
 
 Set `OPENAI_API_KEY` to turn it on (`AI_MODEL` defaults to `gpt-4o-mini`, and
 `AI_BASE_URL` overrides the endpoint for a compatible provider). Without a key
-the endpoint answers `503` and the panel says it is not configured. Drafts are
+the endpoint answers `503` and the sheet says it is not configured. Drafts are
 capped at 20 per member per hour.
 
 ### Running the tests
