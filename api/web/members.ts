@@ -36,6 +36,7 @@ import {
   pagePlainText,
   normaliseHistory,
   requestAiDraft,
+  isConversationalInstruction,
   parseReportPeriod,
   findPreviousReportPageId,
   resolveDraftPath,
@@ -714,6 +715,11 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       candidates.unshift({ id: page.id, title: page.title, path: pathOf(page.id) });
     }
 
+    // "Good evening" after a report is a greeting, not a second report. The
+    // model is told so, and whatever it sends back is dropped below: a chat turn
+    // must never write, whatever the model decides.
+    const conversationOnly = isConversationalInstruction(instruction);
+
     // The report written before this one is the shape to copy: how deep each
     // section goes, how the metrics were defined last time, what the previous
     // week promised for this one. The model sees one page at a time, so without
@@ -744,7 +750,10 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         // The tree does not always have week pages to copy: a month whose weeks
         // are blocks inside one page has nothing to read, so the house example
         // is what keeps the report from collapsing to a sentence per section.
-        exampleReport: openReferencePage || previousReportPage ? null : REPORT_EXAMPLE,
+        // Never on a greeting: the example is a report, and a report is not the
+        // answer to "good evening".
+        exampleReport: conversationOnly || openReferencePage || previousReportPage ? null : REPORT_EXAMPLE,
+        conversationOnly,
         pageOutline,
         subpageText,
         history
@@ -755,6 +764,16 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         return;
       }
       throw error;
+    }
+
+    if (conversationOnly) {
+      payload = {
+        ...payload,
+        blocks: [],
+        operations: [],
+        questions: [],
+        reply: payload.reply || "Good evening! Tell me the week and the numbers, and I will draft the report."
+      };
     }
 
     const pathTarget = resolveDraftPath(payload, {
