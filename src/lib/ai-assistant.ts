@@ -194,7 +194,7 @@ export function buildAiUserPrompt(input: {
     "",
     input.page
       ? `Blocks of the page you were shown (${input.page.title}):`
-      : 'No page is open, so you cannot patch: use "create".',
+      : 'No page is open, so you cannot patch. Use "replace" or "append" on one of the listed pages, or "create".',
     outline || "(empty page)",
     "",
     "Instruction:",
