@@ -5,10 +5,25 @@ import fs from "node:fs";
 const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
 const { REPORT_EXAMPLE } = await import("../.test-build/src/lib/report-example.js");
 
-if (!process.env.OPENAI_API_KEY) {
-  console.error("OPENAI_API_KEY is not set.");
+const SOURCES = [
+  ["PROBE_KEY_1", "secret OPENAI_API_KEY"],
+  ["PROBE_KEY_2", "secret OpenAI_API_Key"],
+  ["PROBE_KEY_3", "secret OPENAI_KEY"],
+  ["PROBE_KEY_4", "secret OPEN_AI_API_KEY"],
+  ["PROBE_KEY_5", "secret openai_api_key"],
+  ["PROBE_KEY_6", "variable OPENAI_API_KEY"],
+  ["PROBE_KEY_7", "variable OpenAI_API_Key"],
+  ["OPENAI_API_KEY", "environment OPENAI_API_KEY"]
+];
+
+const source = SOURCES.find(([name]) => (process.env[name] ?? "").trim().length > 20);
+if (!source) {
+  console.error("No key reached this job. Checked: " + SOURCES.map(([, label]) => label).join(", "));
+  console.error("GitHub secret names are case sensitive: OpenAI_API_Key and OPENAI_API_KEY are different names.");
   process.exit(1);
 }
+process.env.OPENAI_API_KEY = process.env[source[0]];
+console.log(`Using ${source[1]}.`);
 
 const blocksOf = (text) => {
   const blocks = [];
