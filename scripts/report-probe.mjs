@@ -2,7 +2,7 @@
 // Runs from the built sources (npm run build:test) with OPENAI_API_KEY set.
 import fs from "node:fs";
 
-const { requestAiDraft, buildAiSystemPrompt, buildAiUserPrompt } = await import("../.test-build/src/lib/ai-assistant.js");
+const { requestAiDraft, buildAiSystemPrompt, buildAiUserPrompt, subpageContextText } = await import("../.test-build/src/lib/ai-assistant.js");
 const { REPORT_EXAMPLE } = await import("../.test-build/src/lib/report-example.js");
 
 const SOURCES = [
@@ -93,13 +93,21 @@ const base = { instruction: INSTRUCTION, page: null, candidates: [], openPageId:
 measure("A instruction only", await requestAiDraft({ ...base }));
 measure("B instruction + house example", await requestAiDraft({ ...base, exampleReport: REPORT_EXAMPLE }));
 measure("C instruction + previous report", await requestAiDraft({ ...base, referencePage, referencePath: "November 2026" }));
+// The month page holds the four weeks. The app hands their text to the model,
+// so the probe does too: without it the summary has nothing to summarise.
+const weeks = ["Week 1: November 3–9", "Week 2: November 10–16", "Week 3: November 17–23", "Week 4: November 24–30"].map(
+  (title) => ({ title, link: null, blocks: blocksOf(NOVEMBER) })
+);
+const monthSubpageText = subpageContextText("November 2026", weeks);
+console.log(`\nmonth subpage text: ${monthSubpageText.length} chars`);
 measure(
   "D monthly summary + the month page",
   await requestAiDraft({
     ...base,
     instruction: "gawa mo monthly summary ng november",
     referencePage,
-    referencePath: "November 2026"
+    referencePath: "November 2026",
+    subpageText: monthSubpageText
   })
 );
 
