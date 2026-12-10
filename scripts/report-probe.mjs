@@ -2,7 +2,7 @@
 // Runs from the built sources (npm run build:test) with OPENAI_API_KEY set.
 import fs from "node:fs";
 
-const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+const { requestAiDraft, buildAiSystemPrompt, buildAiUserPrompt } = await import("../.test-build/src/lib/ai-assistant.js");
 const { REPORT_EXAMPLE } = await import("../.test-build/src/lib/report-example.js");
 
 const SOURCES = [
@@ -80,6 +80,7 @@ const measure = (label, payload) => {
   const h2 = payload.blocks.filter((block) => block.type === "heading" && block.level === 2).length;
   const links = (text.match(/https?:\/\/\S+/g) ?? []).length;
   console.log(`\n### ${label}`);
+  console.log(`blocks=${payload.blocks.length}`);
   console.log(`chars=${text.length} h3=${sections} h2=${h2} links=${links} tables=${payload.blocks.filter((b) => b.type === "table").length} definitions=${/Metric Definitions/i.test(text)} monthly=${/Monthly Overview/i.test(text) && /Monthly Highlights/i.test(text) && /Challenges/i.test(text)}`);
   console.log(`reply: ${(payload.reply ?? "").slice(0, 160)}`);
   console.log("-----8<-----");
@@ -101,3 +102,35 @@ measure(
     referencePath: "November 2026"
   })
 );
+
+// The raw reply, to tell a model that stopped from a parser that dropped blocks.
+{
+  const user = buildAiUserPrompt({ instruction: INSTRUCTION, page: null, candidates: [], openPageId: null, history: [] });
+  const response = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+    body: JSON.stringify({
+      model: process.env.AI_MODEL || "gpt-4o-mini",
+      max_tokens: 16384,
+      temperature: 0.2,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: buildAiSystemPrompt() },
+        { role: "user", content: user }
+      ]
+    })
+  });
+  const data = await response.json();
+  const choice = data.choices?.[0];
+  const raw = choice?.message?.content ?? "";
+  console.log("\n### E raw reply");
+  console.log(`finish_reason=${choice?.finish_reason} raw_chars=${raw.length} usage=${JSON.stringify(data.usage)}`);
+  let blockCount = "unparsed";
+  try {
+    blockCount = JSON.parse(raw).blocks?.length;
+  } catch {
+    blockCount = "json did not parse";
+  }
+  console.log(`raw_blocks=${blockCount}`);
+  console.log("raw tail: " + raw.slice(-300).replace(/\n/g, " "));
+}
