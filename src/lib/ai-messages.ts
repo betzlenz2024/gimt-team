@@ -1,14 +1,18 @@
 import { eq, inList, limit, order, params, type SupabaseRestClient } from "./supabase.js";
 
-// The assistant's conversation, kept in `ai_messages`. The model is stateless:
-// every request carries the recent turns, so what the moderator sees on screen
-// and what the model is told are the same list — and it survives a refresh.
+// The reports the assistant wrote, kept in `ai_messages`. Not the conversation:
+// questions like "alin ang wala pang report" and the answers to them are not
+// logged, because the log has to answer one thing later — what was written, and
+// on whose instruction. Chit-chat would bury that and grow without limit.
 
 /** Messages returned to the browser: enough to scroll back, not a whole archive. */
 export const AI_HISTORY_LIMIT = 100;
 
 /** Rows kept per member. Older ones are dropped as new ones arrive. */
 export const AI_HISTORY_KEEP = 200;
+
+/** A report longer than this is logged truncated; the page keeps the full text. */
+export const AI_REPORT_TEXT_LIMIT = 8000;
 
 export type StoredAiMessage = {
   id: string;
@@ -36,30 +40,32 @@ export async function listAiMessages(
 }
 
 /**
- * Store one turn: what the moderator asked and what came back. Both rows are
- * written together so a half-exchange can never be replayed to the model.
+ * Log one report: the instruction that asked for it and the report itself, as
+ * text. Both rows are written together so a half-exchange is never replayed to
+ * the model.
  */
-export async function recordAiExchange(
+export async function recordAiReport(
   db: SupabaseRestClient,
   input: {
     memberId: string;
     instruction: string;
-    reply: string;
+    /** The report as plain text — what was actually drafted, not a reply about it. */
+    report: string;
     summary?: string | null;
     pageId?: string | null;
     draftId?: string | null;
   }
 ): Promise<void> {
   const instruction = input.instruction.trim().slice(0, 4000);
-  const reply = input.reply.trim().slice(0, 4000);
-  if (!instruction || !reply) return;
+  const report = input.report.trim().slice(0, AI_REPORT_TEXT_LIMIT);
+  if (!instruction || !report) return;
 
   await db.insert("ai_messages", [
     { member_id: input.memberId, role: "user", content: instruction },
     {
       member_id: input.memberId,
       role: "assistant",
-      content: reply,
+      content: report,
       summary: input.summary?.trim() || null,
       page_id: input.pageId ?? null,
       draft_id: input.draftId ?? null

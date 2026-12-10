@@ -14,7 +14,7 @@ process.env.SESSION_SECRET = "test-session-secret";
 process.env.SUPABASE_URL = "https://example.supabase.co";
 process.env.SUPABASE_SERVICE_ROLE_KEY = "test-key";
 process.env.OPENAI_API_KEY = "test-openai-key";
-process.env.AI_ASSISTANT_ADMINS = "betz,omar,nena";
+process.env.AI_ASSISTANT_ADMINS = "betz,omar,nena,hist,hist2";
 delete process.env.AI_BASE_URL;
 
 let store = {};
@@ -1178,9 +1178,9 @@ test("a cut tree keeps the pages under the one that is open", () => {
 });
 
 
-test("the conversation is stored, so a refresh still has it", async () => {
+test("a question is answered but never logged", async () => {
   reset();
-  const cookie = await sessionCookie("betz", "Betz");
+  const cookie = await sessionCookie("hist", "Hist");
 
   nextModelReply = {
     reply: "June 2026 and July 2026 have no report yet.",
@@ -1192,22 +1192,36 @@ test("the conversation is stored, so a refresh still has it", async () => {
     body: { instruction: "tignan mo kung alin ang wala pang report" }
   });
   assert.equal(answered.statusCode, 200);
+  assert.equal(answered.json().reply, "June 2026 and July 2026 have no report yet.");
 
-  // A fresh browser asks for the history; nothing was kept in memory.
+  // Asking about the pages is chit-chat: it is not a report, so the log stays empty.
+  assert.equal(store.ai_messages, undefined, "nothing is written for a conversational turn");
   const history = await call(`${AI}&action=history`, { cookie });
-  assert.equal(history.statusCode, 200);
-  const messages = history.json().messages;
-  assert.equal(messages.length, 2);
-  assert.equal(messages[0].role, "user");
-  assert.equal(messages[0].content, "tignan mo kung alin ang wala pang report");
-  assert.equal(messages[1].role, "assistant");
-  assert.equal(messages[1].content, "June 2026 and July 2026 have no report yet.");
-  assert.equal(store.ai_messages.length, 2);
+  assert.deepEqual(history.json().messages, []);
+});
+
+test("a request for more detail is not logged either", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  nextModelReply = {
+    reply: "",
+    mode: "replace", blocks: [], operations: [], summary: "",
+    questions: ["Which week?", "How many tickets?"]
+  };
+
+  const asked = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "gawa mo report" }
+  });
+  assert.equal(asked.statusCode, 200);
+  assert.equal(asked.json().needsInput, true);
+  assert.equal(store.ai_messages, undefined);
 });
 
 test("a drafted report is remembered with its summary", async () => {
   reset();
-  const cookie = await sessionCookie("betz", "Betz");
+  const cookie = await sessionCookie("hist", "Hist");
   nextModelReply = REPORT_REPLY;
 
   const drafted = await call(`${AI}&action=draft`, {
@@ -1218,9 +1232,17 @@ test("a drafted report is remembered with its summary", async () => {
   assert.equal(drafted.statusCode, 200);
 
   const messages = (await call(`${AI}&action=history`, { cookie })).json().messages;
-  const assistant = messages.find((message) => message.role === "assistant");
+  assert.equal(messages.length, 2, "one instruction and one report");
+  assert.equal(messages[0].role, "user");
+  assert.equal(messages[0].content, "Write my report. Handled 40 support tickets.");
+
+  const assistant = messages[1];
   assert.equal(assistant.summary, "Adds a moderation report for the week.");
   assert.equal(assistant.draftId, drafted.json().draft.id, "the draft is linked, not guessed");
+  // The report itself, not a sentence about it.
+  assert.match(assistant.content, /^Weekly Moderation Report$/m);
+  assert.match(assistant.content, /Handled 40 support ticket conversations\./);
+  assert.match(assistant.content, /^\| Support tickets \| 40 \|$/m);
 
   // The next turn carries the conversation, so "yung report mo" has a referent.
   nextModelReply = { reply: "It covered 40 support tickets.", mode: "replace", blocks: [], operations: [], summary: "", questions: [] };
@@ -1235,14 +1257,16 @@ test("a drafted report is remembered with its summary", async () => {
   assert.match(lastModelPrompt, /Write my report\. Handled 40 support tickets\./);
 });
 
-test("one member never reads another member's conversation", async () => {
+test("one member never reads another member's report log", async () => {
   reset();
-  const betz = await sessionCookie("betz", "Betz");
-  const omar = await sessionCookie("omar", "Omar");
-  nextModelReply = {
-    reply: "Noted.", mode: "replace", blocks: [], operations: [], summary: "", questions: []
-  };
-  await call(`${AI}&action=draft`, { method: "POST", cookie: betz, body: { instruction: "Betz private note" } });
+  const betz = await sessionCookie("hist", "Hist");
+  const omar = await sessionCookie("hist2", "Hist2");
+  nextModelReply = REPORT_REPLY;
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie: betz,
+    body: { instruction: "Write my report. Handled 40 support tickets." }
+  });
 
   const omarHistory = await call(`${AI}&action=history`, { cookie: omar });
   assert.deepEqual(omarHistory.json().messages, []);
@@ -1251,15 +1275,14 @@ test("one member never reads another member's conversation", async () => {
   assert.equal(betzHistory.json().messages.length, 2);
 });
 
-test("clearing the conversation removes only that member's messages", async () => {
+test("clearing the log removes only that member's reports", async () => {
   reset();
-  const betz = await sessionCookie("betz", "Betz");
-  const omar = await sessionCookie("omar", "Omar");
-  nextModelReply = {
-    reply: "Noted.", mode: "replace", blocks: [], operations: [], summary: "", questions: []
-  };
-  await call(`${AI}&action=draft`, { method: "POST", cookie: betz, body: { instruction: "Betz note" } });
-  await call(`${AI}&action=draft`, { method: "POST", cookie: omar, body: { instruction: "Omar note" } });
+  const betz = await sessionCookie("hist", "Hist");
+  const omar = await sessionCookie("hist2", "Hist2");
+  nextModelReply = REPORT_REPLY;
+  await call(`${AI}&action=draft`, { method: "POST", cookie: betz, body: { instruction: "Write my report. Handled 40 support tickets." } });
+  nextModelReply = REPORT_REPLY;
+  await call(`${AI}&action=draft`, { method: "POST", cookie: omar, body: { instruction: "Write my report. Handled 40 support tickets." } });
 
   const cleared = await call(`${AI}&action=clear`, { method: "POST", cookie: betz, body: {} });
   assert.equal(cleared.statusCode, 200);
@@ -1268,4 +1291,32 @@ test("clearing the conversation removes only that member's messages", async () =
 
   const getClear = await call(`${AI}&action=clear`, { cookie: betz });
   assert.equal(getClear.statusCode, 405, "a link cannot wipe the conversation");
+});
+
+
+test("a patch is logged as the change it made", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const pageId = await createPage(cookie, "Week 4 of November", [
+    { type: "paragraph", text: "Handled 40 support tickets." }
+  ]);
+  const blockId = store.pages[0].content[0].id;
+
+  nextModelReply = {
+    reply: "Updated the ticket count.",
+    mode: "patch", blocks: [], summary: "Updates the ticket count.",
+    questions: [],
+    operations: [{ op: "update", id: blockId, text: "Handled 55 support tickets." }]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "palitan mo yung 40 ng 55", pageId }
+  });
+  assert.equal(drafted.statusCode, 200);
+
+  const messages = (await call(`${AI}&action=history`, { cookie })).json().messages;
+  assert.equal(messages.length, 2);
+  assert.equal(messages[1].content, "Handled 40 support tickets. → Handled 55 support tickets.");
 });

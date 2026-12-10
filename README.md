@@ -463,13 +463,17 @@ Two budgets per member per hour: 60 requests (every message is a model call) and
 20 stored drafts. They are separate on purpose — a long conversation must not
 use up the right to write a report.
 
-The conversation itself is stored in `public.ai_messages`, so reopening the sheet
-— or opening it on another device — still has the earlier turns, including which
-reports were drafted (`summary`, `draft_id`). Nothing clears it automatically:
-the last 100 messages are replayed to the browser, the last 200 are kept per
-member, and the **Clear** button in the sheet header wipes the member's own
-history after a confirmation. The model is still stateless; it sees only the
-turns the browser sends back, capped at 12.
+What is kept in `public.ai_messages` is the **report log**, not the conversation:
+each row pair is the instruction that asked for a report and the report itself,
+as plain text (tables flattened, patch edits as `before → after`). Questions such
+as "alin ang wala pang report", the answers to them, and anything that ends in
+"tell me more" are never written — only a report that was actually drafted is.
+A long report is stored up to 8,000 characters; the page keeps the full text.
+
+Nothing clears the log automatically: the last 100 messages are replayed to the
+browser, the last 200 are kept per member, and the **Clear** button in the sheet
+header wipes the member's own log after a confirmation. The model is still
+stateless; it sees only the turns the browser sends back, capped at 12.
 
 ### Running the tests
 
