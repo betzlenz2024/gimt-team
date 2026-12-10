@@ -2519,3 +2519,90 @@ test("a copy request is told to copy, not to write a new report", async () => {
   assert.match(prompt, /this is a copy: the reference page's headings/);
   assert.doesNotMatch(prompt, /ten numbered level-3 sections/);
 });
+
+
+test("sections that arrive out of order are put back in order", async () => {
+  const tail = {
+    mode: "create",
+    targetPageId: null,
+    newPageParentId: null,
+    title: "Week 4",
+    summary: "",
+    questions: [],
+    blocks: [6, 7, 8, 9, 10].flatMap((number) => [
+      { type: "heading", level: 3, text: `${number}. ${["Moderation & Community Health", "User Support & Onboarding", "Recurring Issues & Technical Follow-ups", "Community & Ecosystem Support", "Metrics, Figures & Evidence", "Key Outcomes", "Next Week Focus Areas", "Challenges Encountered", "Additional Notes & Recommendations", "Overall Contribution"][number - 1]}` },
+      { type: "paragraph", text: `Body ${number}.` }
+    ])
+  };
+  const head = {
+    ...tail,
+    blocks: [1, 2, 3, 4, 5].flatMap((number) => [
+      { type: "heading", level: 3, text: `${number}. ${["Moderation & Community Health", "User Support & Onboarding", "Recurring Issues & Technical Follow-ups", "Community & Ecosystem Support", "Metrics, Figures & Evidence"][number - 1]}` },
+      { type: "paragraph", text: `Body ${number}.` }
+    ])
+  };
+
+  const replies = [tail, head];
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify(replies.shift() ?? head) }, finish_reason: "stop" }] })
+  });
+  process.env.OPENAI_API_KEY = "test-key";
+  const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+  const payload = await requestAiDraft({
+    instruction: "gawa mo report ko week 4 of november",
+    page: null,
+    candidates: [],
+    openPageId: null
+  });
+
+  const numbers = payload.blocks
+    .filter((block) => block.type === "heading" && block.level === 3)
+    .map((block) => Number(/^(\d+)/.exec(block.text)[1]));
+  assert.deepEqual(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "sections read 1 to 10");
+});
+
+test("a heading that swallowed its body gives the body back", async () => {
+  const merged = {
+    mode: "create",
+    targetPageId: null,
+    newPageParentId: null,
+    title: "Week 4",
+    summary: "",
+    questions: [],
+    blocks: [
+      { type: "heading", level: 3, text: "1. Moderation & Community Health" },
+      { type: "paragraph", text: "Prose." },
+      { type: "heading", level: 3, text: "6. Key Outcomes During this reporting period, I handled 40 support ticket conversations and reported two issues." }
+    ]
+  };
+  const rest = {
+    ...merged,
+    blocks: [2, 3, 4, 5, 7, 8, 9, 10].flatMap((number) => [
+      { type: "heading", level: 3, text: `${number}. ${["Moderation & Community Health", "User Support & Onboarding", "Recurring Issues & Technical Follow-ups", "Community & Ecosystem Support", "Metrics, Figures & Evidence", "Key Outcomes", "Next Week Focus Areas", "Challenges Encountered", "Additional Notes & Recommendations", "Overall Contribution"][number - 1]}` },
+      { type: "paragraph", text: `Body ${number}.` }
+    ])
+  };
+  const replies = [merged, rest];
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify(replies.shift() ?? rest) }, finish_reason: "stop" }] })
+  });
+  process.env.OPENAI_API_KEY = "test-key";
+  const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+  const payload = await requestAiDraft({
+    instruction: "gawa mo report ko week 4 of november",
+    page: null,
+    candidates: [],
+    openPageId: null
+  });
+
+  const six = payload.blocks.find((block) => block.type === "heading" && block.level === 3 && block.text === "6. Key Outcomes");
+  assert.ok(six, "the heading is the section title alone");
+  const body = payload.blocks.find((block) => block.type === "paragraph" && block.text.startsWith("During this reporting period"));
+  assert.ok(body, "the sentence that was inside the heading is a paragraph");
+  const sixHeadings = payload.blocks.filter((block) => block.type === "heading" && block.text === "6. Key Outcomes");
+  assert.equal(sixHeadings.length, 1, "section 6 appears once");
+});

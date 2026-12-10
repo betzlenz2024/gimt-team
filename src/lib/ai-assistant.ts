@@ -42,7 +42,7 @@ export class AiAssistantError extends Error {}
 
 /** Drafts are single-use and short-lived: a stale preview must not be applied. */
 export const AI_DRAFT_TTL_SECONDS = 3600;
-export const AI_MAX_INSTRUCTION_LENGTH = 6000;
+export const AI_MAX_INSTRUCTION_LENGTH = 12000;
 export const AI_MAX_HISTORY_MESSAGES = 12;
 export const AI_MAX_HISTORY_CHARS = 60000;
 /** Total across all replayed turns, so twelve long reports cannot fill the prompt. */
@@ -1142,11 +1142,80 @@ export interface AiDraftInput {
 
 const WEEKLY_SECTION_COUNT = 10;
 
+const WEEKLY_SECTIONS = [
+  "Moderation & Community Health",
+  "User Support & Onboarding",
+  "Recurring Issues & Technical Follow-ups",
+  "Community & Ecosystem Support",
+  "Metrics, Figures & Evidence",
+  "Key Outcomes",
+  "Next Week Focus Areas",
+  "Challenges Encountered",
+  "Additional Notes & Recommendations",
+  "Overall Contribution"
+];
+
+const SECTION_NUMBER = /^\s*(\d{1,2})[.)]\s*/;
+
+/**
+ * The model writes "6. Key Outcomes During this reporting period, I handled 40
+ * support ticket conversations" as one heading, so the section loses its body.
+ * When the heading carries a known section title and more text after it, the
+ * title stays the heading and the rest becomes a paragraph.
+ */
+function splitMergedHeadings(blocks: PageBlock[]): PageBlock[] {
+  const out: PageBlock[] = [];
+  for (const block of blocks) {
+    if (block.type !== "heading" || block.level !== 3) {
+      out.push(block);
+      continue;
+    }
+    const text = block.text ?? "";
+    const number = Number(SECTION_NUMBER.exec(text)?.[1] ?? 0);
+    const title = WEEKLY_SECTIONS[number - 1];
+    if (!title || !text.startsWith(`${number}. ${title}`)) {
+      out.push(block);
+      continue;
+    }
+    const rest = text.slice(`${number}. ${title}`.length).replace(/^[\s:–—-]+/, "").trim();
+    out.push({ ...block, text: `${number}. ${title}` });
+    if (rest) out.push({ ...block, type: "paragraph", level: undefined, text: rest } as PageBlock);
+  }
+  return out;
+}
+
+/**
+ * Sections come back in the order the model happened to write them: a
+ * continuation that supplies 1 to 5 after a first reply that held 6 to 10 lands
+ * them at the end. Group the blocks by section number so the page reads 1 to 10.
+ */
+function orderSections(blocks: PageBlock[]): PageBlock[] {
+  const prefix: PageBlock[] = [];
+  const groups = new Map<number, PageBlock[]>();
+  let current = 0;
+  for (const block of blocks) {
+    if (block.type === "heading" && block.level === 3) {
+      const number = Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0);
+      if (number > 0) {
+        current = number;
+        if (!groups.has(number)) groups.set(number, []);
+        groups.get(number)!.push(block);
+        continue;
+      }
+    }
+    if (current === 0) prefix.push(block);
+    else groups.get(current)!.push(block);
+  }
+  const ordered = [...prefix];
+  for (const number of [...groups.keys()].sort((a, b) => a - b)) ordered.push(...groups.get(number)!);
+  return ordered;
+}
+
 /** The numbered level-3 sections a draft already has. */
 function sectionsWritten(blocks: PageBlock[]): number[] {
   return blocks
     .filter((block) => block.type === "heading" && block.level === 3)
-    .map((block) => Number(/^\s*(\d{1,2})[.)]/.exec(block.text ?? "")?.[1] ?? 0))
+    .map((block) => Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0))
     .filter((value) => value > 0);
 }
 
@@ -1252,12 +1321,16 @@ export async function requestAiDraft(input: AiDraftInput): Promise<AiDraftPayloa
     const rest = await requestOnce(input, extra);
     const fresh = rest.blocks.filter((block) => {
       if (block.type !== "heading" || block.level !== 3) return true;
-      const number = Number(/^\s*(\d{1,2})[.)]/.exec(block.text ?? "")?.[1] ?? 0);
+      const number = Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0);
       return number > 0 && !written.includes(number);
     });
     if (fresh.length === 0) break;
     payload.blocks.push(...fresh);
     if (rest.summary && !payload.summary) payload.summary = rest.summary;
+  }
+
+  if (!input.conversationOnly && sectionsWritten(payload.blocks).length > 0) {
+    payload.blocks = orderSections(splitMergedHeadings(payload.blocks));
   }
   return payload;
 }
