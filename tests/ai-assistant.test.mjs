@@ -369,6 +369,48 @@ test("a page owned by someone else cannot be targeted at all", async () => {
   assert.equal(modelCalls, 0, "no model call is spent on a page the member cannot edit");
 });
 
+test("the page a question names is loaded before the answer", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const week = await createPage(cookie, "November Week 1: November 3–9", [
+    { id: "b1", type: "paragraph", text: "Forty support ticket conversations, two banned wallet issues." }
+  ]);
+
+  nextModelReply = {
+    reply: "Yes, I read it: forty support ticket conversations and two banned wallet issues.",
+    mode: "replace",
+    blocks: [],
+    operations: [],
+    summary: "",
+    questions: []
+  };
+
+  const before = modelPrompts.length;
+  const answered = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "did you read the report of november week 1?" }
+  });
+
+  assert.equal(answered.statusCode, 200);
+  assert.equal(modelPrompts.length, before + 1, "one call is enough once the page is in the prompt");
+  assert.match(modelPrompts[before], /Forty support ticket conversations/, "the page the question names is in the prompt");
+  assert.equal(answered.json().draft, undefined, "a question still does not create a draft");
+  assert.ok(week);
+});
+
+test("the longest page title wins when a question names two", async () => {
+  const { findPageNamedIn } = await import("../.test-build/src/lib/ai-assistant.js");
+  const pages = [
+    { id: "a", title: "Week 1" },
+    { id: "b", title: "November Week 1: November 3–9" },
+    { id: "c", title: "November 2026" }
+  ];
+  assert.equal(findPageNamedIn("did you read november week 1: november 3–9?", pages)?.id, "b");
+  assert.equal(findPageNamedIn("hi", pages), null, "a greeting names nothing");
+  assert.equal(findPageNamedIn("buksan mo ang november 2026", pages)?.id, "c");
+});
+
 test("patch mode edits, deletes and inserts blocks by id", async () => {
   reset();
   const cookie = await sessionCookie("omar", "Omar");

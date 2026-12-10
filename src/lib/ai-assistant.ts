@@ -241,6 +241,35 @@ export interface AiTreePage {
 
 const WEEK_TITLE_PATTERN = /^\s*week\s*(\d{1,2})\b/i;
 
+/**
+ * The page a moderator names in an instruction: "did you read the report of
+ * november of week 1?" names "November Week 1: November 3–9" even though the
+ * words are not in the same order. Every word of the title's key part — what
+ * comes before a colon or a dash — has to appear, and the longest key wins, so
+ * "November Week 1" beats "Week 1".
+ */
+export function findPageNamedIn<T extends { id: string; title: string | null }>(
+  instruction: string,
+  pages: T[]
+): T | null {
+  const haystack = instruction.toLowerCase().replace(/\s+/g, " ");
+  let best: T | null = null;
+  let bestLength = 0;
+  for (const page of pages) {
+    const title = (page.title ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+    if (!title) continue;
+    const key = title.split(/[:–—|]/)[0].trim();
+    const words = key.split(" ").filter((word) => word.length > 1 || /\d/.test(word));
+    if (words.length < 2) continue;
+    if (!words.every((word) => haystack.includes(word))) continue;
+    if (key.length > bestLength) {
+      best = page;
+      bestLength = key.length;
+    }
+  }
+  return best;
+}
+
 /** "kopyahin mo yung report ko sa week 1" — reproduce the page, do not rewrite it. */
 export function wantsCopy(instruction: string): boolean {
   return /\bkopyahin\b|\bkopya\b|\bcopy\b[^\n]{0,40}\b(?:report|page|week|month)\b|\bduplicate\b|\bsame (?:report|page|content)\b/i.test(
@@ -642,7 +671,7 @@ export function buildAiUserPrompt(input: {
     : "";
 
   const conversation = input.conversationOnly
-    ? 'This turn is conversation only — a greeting, thanks or a comment, not a request for content. Answer in "reply" in one or two sentences. Leave "blocks" and "operations" empty.'
+    ? 'This turn is conversation only — a greeting, thanks or a comment, not a request for content. Answer in "reply" in one or two sentences. Leave "blocks" and "operations" empty. If the moderator asks whether you read a page and its text is not in this prompt, say you can see the page but not what is written on it — never say you read it.'
     : "";
 
   const example = input.exampleReport
