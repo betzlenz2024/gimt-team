@@ -36,6 +36,8 @@ import {
   pagePlainText,
   normaliseHistory,
   requestAiDraft,
+  parseReportPeriod,
+  findPreviousReportPageId,
   resolveDraftPath,
   resolveDraftTarget,
   type DraftTarget,
@@ -711,6 +713,19 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       candidates.unshift({ id: page.id, title: page.title, path: pathOf(page.id) });
     }
 
+    // The report written before this one is the shape to copy: how deep each
+    // section goes, how the metrics were defined last time, what the previous
+    // week promised for this one. The model sees one page at a time, so without
+    // this it writes a thin report even when the instruction is thin.
+    const previousReportId = findPreviousReportPageId(
+      summaries.map((row) => ({ id: row.id, parentId: row.parent_id, title: row.title || "" })),
+      blocksById,
+      parseReportPeriod(instruction),
+      [outlinedPageId, explicitPageId].filter((id): id is string => Boolean(id))
+    );
+    const previousReportPage = previousReportId ? await getPageById(db, previousReportId) : null;
+    if (previousReportPage) referencePath = pathOf(previousReportPage.id);
+
     if (aiRateLimitExceeded(aiRequestTimes, session.memberId, AI_RATE_MAX_REQUESTS)) {
       sendJson(response, 429, { ok: false, error: "Too many assistant requests in the last hour. Try again later." });
       return;
@@ -723,7 +738,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         page,
         candidates,
         openPageId: outlinedPageId,
-        referencePage: openReferencePage,
+        referencePage: openReferencePage ?? previousReportPage,
         referencePath,
         pageOutline,
         subpageText,

@@ -197,12 +197,105 @@ export function buildAiSystemPrompt(): string {
     '   level 1: "<Name> – Weekly Moderation Contribution Report"',
     '   level 2: "<Month> Week <N> (<dates>)"',
     '   level 3 sections, numbered: "1. Moderation & Community Health", "2. User Support & Onboarding", "3. Recurring Issues & Technical Follow-ups", "4. Community & Ecosystem Support", "5. Metrics, Figures & Evidence", "6. Key Outcomes", "7. Next Week Focus Areas", "8. Challenges Encountered", "9. Additional Notes & Recommendations", "10. Overall Contribution".',
-    '   Each section is two to four sentences of prose plus a bullet list when the instruction gives items. Section 5 carries the two-column metrics table, then a short "Metric Definitions" bullet list. Section 7 is a numbered list. A section with nothing to report gets one short sentence saying so — never invent content to fill it.',
+    '   Each section is two to four sentences of prose plus a bullet list when the instruction gives items. Section 5 carries the two-column metrics table, then a "Metric Definitions" bullet list: one line per metric, in the words the instruction uses when it defines them, otherwise the same wording as the reference report, otherwise a neutral line built from the metric name — never a number. Section 7 is a numbered list. A section with nothing to report gets one short sentence saying so — never invent content to fill it.',
+    '   Sections 1 to 4 are prose about the work done: what was handled, for whom, what is still pending. Figures belong in section 5 only — never put the metrics table, or the same numbers as a list, in sections 1 to 4.',
     '17. The period line comes from the page you are writing into: a page titled "Week 1: December 1–7" is written as "December Week 1 (December 1–7, 2026)". Never carry over the month, week or dates of an older report, and never write a period that contradicts the page.',
     '18. When the moderator says to put the report you just wrote into a named page ("ilagay mo ito sa week 1 ng december"), target that page and send the whole report again in "blocks" — do not summarise it and do not send only a part. Use "replace" when that page already has content and "create" when it does not. The figures stay exactly as they were.',
     '19. "targetPath" is how a month and a week are addressed: ["November 2026", "Week 4: November 24–30"]. Use the exact titles from the tree when they exist. When they do not, use "<Month> <Year>" for the month and "Week <N>: <Month> <first day>–<last day>" for the week, with the real dates. At most three titles.',
     '20. If the instruction asks for a report but names no month and no week, and no page is open, do not guess and do not pick a page: put "Which month and week should this report go to?" in "questions" and return empty "blocks". When the moderator answers, write the report and set "targetPath" from the answer.',
+    '21. Every link in the instruction must appear in the report as [text](url), in the section it belongs to: a support, dashboard or report link under section 1, a vault, contract or explorer link under section 4. Never drop a link, never shorten a url and never invent one.',
+    '22. A reference report is the shape to match: the same sections, the same depth (a section that fills three sentences there does not drop to one here) and the same definitions for the same metrics. Its figures and facts are not yours — only what the instruction states goes into the new report.',
   ].join("\n");
+}
+
+const MONTH_NAMES = [
+  "january", "february", "march", "april", "may", "june",
+  "july", "august", "september", "october", "november", "december"
+];
+
+export interface AiReportPeriod {
+  /** "week 4 of november" → 4. */
+  weekNumber: number | null;
+  /** "week 4 of november" → "november". */
+  monthName: string | null;
+}
+
+export interface AiTreePage {
+  id: string;
+  parentId: string | null;
+  title: string;
+}
+
+const WEEK_TITLE_PATTERN = /^\s*week\s*(\d{1,2})\b/i;
+
+export function weekNumberOf(title: string): number | null {
+  const match = WEEK_TITLE_PATTERN.exec(title);
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * The month and week an instruction names, read without the model. The report
+ * written before the one being asked for is the best shape to copy, and that
+ * page has to be found before the model is called, because the model's own
+ * answer is what says where the new report goes.
+ */
+export function parseReportPeriod(instruction: string): AiReportPeriod {
+  const text = instruction.toLowerCase();
+  const week = /\bweek\s*(\d{1,2})\b/.exec(text);
+  const monthName = MONTH_NAMES.find((name) => new RegExp(`\\b${name}\\b`).test(text)) ?? null;
+  return {
+    weekNumber: week ? Number(week[1]) : null,
+    monthName
+  };
+}
+
+/**
+ * The report that comes before the one being asked for, as a read-only shape.
+ * The model is shown one page at a time, so without this it writes a thin
+ * report: it cannot see how deep the last one went, how the metrics were
+ * defined, or what the previous week promised for this one.
+ *
+ * Pages are expected oldest first, as `listPageSummaries` returns them.
+ */
+export function findPreviousReportPageId(
+  pages: AiTreePage[],
+  blockCountById: Map<string, number>,
+  period: AiReportPeriod,
+  excludeIds: string[] = []
+): string | null {
+  const hasContent = (page: AiTreePage) =>
+    !excludeIds.includes(page.id) && (blockCountById.get(page.id) ?? 0) > 0;
+  const byWeekDesc = (a: AiTreePage, b: AiTreePage) => (weekNumberOf(b.title) ?? 0) - (weekNumberOf(a.title) ?? 0);
+  const weekPages = pages.filter((page) => weekNumberOf(page.title) !== null);
+  const weeksUnder = (month: AiTreePage) => weekPages.filter((page) => page.parentId === month.id);
+
+  const monthPage = period.monthName
+    ? [...pages].reverse().find((page) => page.title.trim().toLowerCase().startsWith(period.monthName as string)) ?? null
+    : null;
+
+  if (monthPage) {
+    const earlierWeeks = weeksUnder(monthPage)
+      .filter((page) => period.weekNumber === null || (weekNumberOf(page.title) ?? 0) < (period.weekNumber as number))
+      .sort(byWeekDesc)
+      .find(hasContent);
+    if (earlierWeeks) return earlierWeeks.id;
+
+    // The first week of the month: the week before it sits under the month
+    // before it, which is where the previous report lives.
+    const siblings = pages.filter((page) => page.parentId === monthPage.parentId);
+    for (let index = siblings.findIndex((page) => page.id === monthPage.id) - 1; index >= 0; index -= 1) {
+      const lastWeek = weeksUnder(siblings[index]).sort(byWeekDesc).find(hasContent);
+      if (lastWeek) return lastWeek.id;
+    }
+    return null;
+  }
+
+  // No month named: the newest report that is not the one being written.
+  const newestFirst = weekPages.filter(hasContent).reverse();
+  const before = newestFirst.find(
+    (page) => period.weekNumber === null || (weekNumberOf(page.title) ?? 0) < (period.weekNumber as number)
+  );
+  return (before ?? newestFirst[0])?.id ?? null;
 }
 
 /**
@@ -463,7 +556,7 @@ export function buildAiUserPrompt(input: {
 
   const referenceOutline = input.referencePage ? pageBlockOutline(input.referencePage) : "";
   const reference = referenceOutline
-    ? `Reference page (read-only — copy the shape, never the figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
+    ? `Reference report (read-only — match its depth and section detail, never its figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
     : "";
 
   const subpages = input.subpageText ?? "";
