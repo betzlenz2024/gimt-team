@@ -15,6 +15,23 @@ import {
   wouldCreateCycle
 } from "../../src/lib/pages.js";
 import { getSupabase, type PageBlock } from "../../src/lib/supabase.js";
+import {
+  AI_DRAFT_TTL_SECONDS,
+  AI_MAX_INSTRUCTION_LENGTH,
+  AiAssistantError,
+  findUnknownBlockIds,
+  findUnusedNumbers,
+  findUnverifiedNumbers,
+  getAiModel,
+  isAiAdmin,
+  isAiConfigured,
+  pagePlainText,
+  requestAiDraft,
+  resolveDraftTarget,
+  type PageCandidate
+} from "../../src/lib/ai-assistant.js";
+import { applyBlockOperations, findBlockById, type BlockOperation } from "../../src/lib/page-blocks.js";
+import { consumeAiDraft, createAiDraft, getAiDraft, isDraftExpired } from "../../src/lib/ai-drafts.js";
 import { MAX_IMAGE_BYTES, decodeBase64Image, detectImageFormat, storePageImage } from "../../src/lib/page-images.js";
 import { getStorage } from "../../src/lib/storage.js";
 import {
@@ -462,6 +479,384 @@ function collectSubpageIds(blocks: PageBlock[]): Set<string> {
   return ids;
 }
 
+// ── Reporting assistant ──────────────────────────────────────────────────────
+//
+// Two steps, both admin-only: `draft` asks the model for blocks and stores them
+// in `ai_drafts`; `apply` reads that row back and writes it to the page. The
+// client only ever sends the draft id, so a preview cannot be swapped for
+// different content between the confirmation and the write.
+
+const AI_RATE_WINDOW_MS = 60 * 60 * 1000;
+const AI_RATE_MAX_DRAFTS = 20;
+const aiDraftTimes = new Map<string, number[]>();
+
+function aiRateLimitExceeded(memberId: string): boolean {
+  const now = Date.now();
+  const recent = (aiDraftTimes.get(memberId) ?? []).filter((at) => now - at < AI_RATE_WINDOW_MS);
+  if (recent.length >= AI_RATE_MAX_DRAFTS) {
+    aiDraftTimes.set(memberId, recent);
+    return true;
+  }
+  recent.push(now);
+  aiDraftTimes.set(memberId, recent);
+  return false;
+}
+
+async function handleAiAssistant(request: any, response: any, url: URL): Promise<void> {
+  const action = url.searchParams.get("action") || "status";
+
+  if (action === "status") {
+    const session = await readSession(request);
+    sendJson(response, 200, {
+      ok: true,
+      configured: isAiConfigured(),
+      model: getAiModel(),
+      admin: isAiAdmin(session?.memberId)
+    });
+    return;
+  }
+
+  const session = await readSession(request);
+  if (!session) {
+    sendJson(response, 401, { ok: false, error: "Sign in to use the report assistant." });
+    return;
+  }
+  if (!isAiAdmin(session.memberId)) {
+    sendJson(response, 403, { ok: false, error: "The report assistant is limited to team admins." });
+    return;
+  }
+
+  const db = getSupabase();
+
+  if (action === "draft") {
+    if (!isAiConfigured()) {
+      sendJson(response, 503, { ok: false, error: "The report assistant is not configured yet." });
+      return;
+    }
+    const body = await readJsonBody(request);
+    if (!body) {
+      sendJson(response, 400, { ok: false, error: "Expected a JSON body." });
+      return;
+    }
+    const instruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+    if (!instruction) {
+      sendJson(response, 400, { ok: false, error: "Write what the report should say." });
+      return;
+    }
+    if (instruction.length > AI_MAX_INSTRUCTION_LENGTH) {
+      sendJson(response, 400, { ok: false, error: `Keep the instruction under ${AI_MAX_INSTRUCTION_LENGTH} characters.` });
+      return;
+    }
+
+    const explicitPageId = typeof body.pageId === "string" && body.pageId ? body.pageId : null;
+    const requestedOpenId = typeof body.openPageId === "string" && body.openPageId ? body.openPageId : null;
+
+    // Only pages this member created are offered to the model, so it can never
+    // name a page the member could not edit anyway.
+    const summaries = await listPageSummaries(db);
+    const owned = summaries.filter((page) => page.created_by_member_id === session.memberId);
+    const allowedPageIds = new Set(owned.map((page) => page.id));
+    const pathOf = (id: string) =>
+      buildBreadcrumb(summaries, id)
+        .map((crumb) => crumb.title || "Untitled")
+        .join(" / ");
+
+    if (explicitPageId && !allowedPageIds.has(explicitPageId)) {
+      sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
+      return;
+    }
+
+    // The page whose blocks the model may patch: the one the member picked, or
+    // the one that is open. An open page owned by someone else is simply not
+    // shown, rather than failing the request.
+    const outlinedPageId = explicitPageId ?? (requestedOpenId && allowedPageIds.has(requestedOpenId) ? requestedOpenId : null);
+    const page = outlinedPageId ? await getPageById(db, outlinedPageId) : null;
+    if (outlinedPageId && !page) {
+      sendJson(response, 404, { ok: false, error: "Page not found." });
+      return;
+    }
+
+    const candidates: PageCandidate[] = owned
+      .slice()
+      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
+      .slice(0, 60)
+      .map((candidate) => ({ id: candidate.id, title: candidate.title, path: pathOf(candidate.id) }));
+    if (page && !candidates.some((candidate) => candidate.id === page.id)) {
+      candidates.unshift({ id: page.id, title: page.title, path: pathOf(page.id) });
+    }
+
+    if (aiRateLimitExceeded(session.memberId)) {
+      sendJson(response, 429, { ok: false, error: "Too many drafts in the last hour. Try again later." });
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await requestAiDraft({ instruction, page, candidates, openPageId: outlinedPageId });
+    } catch (error) {
+      if (error instanceof AiAssistantError) {
+        sendJson(response, 502, { ok: false, error: error.message });
+        return;
+      }
+      throw error;
+    }
+
+    let target = resolveDraftTarget(payload, {
+      explicitPageId,
+      openPageId: outlinedPageId,
+      outlinedPageId,
+      allowedPageIds
+    });
+
+    const targetPage = target.pageId
+      ? target.pageId === page?.id
+        ? page
+        : await getPageById(db, target.pageId)
+      : null;
+    if (target.pageId && !targetPage) {
+      sendJson(response, 404, { ok: false, error: "The target page no longer exists." });
+      return;
+    }
+
+    // Second pass. The model named a page it was not shown, so it has no idea
+    // what is already on it: it cannot patch it, and a "replace" would erase
+    // work it never saw. Ask again with that page's blocks in front of it.
+    if (targetPage && target.pageId !== outlinedPageId) {
+      const pinnedPath = pathOf(targetPage.id);
+      try {
+        payload = await requestAiDraft({
+          instruction,
+          page: targetPage,
+          candidates,
+          openPageId: targetPage.id,
+          pinnedPath
+        });
+        target = resolveDraftTarget(payload, {
+          explicitPageId: targetPage.id,
+          openPageId: targetPage.id,
+          outlinedPageId: targetPage.id,
+          allowedPageIds
+        });
+      } catch (error) {
+        // The first reply is still a usable draft for that page, so a failed
+        // second pass degrades the result instead of losing it.
+        if (!(error instanceof AiAssistantError)) throw error;
+      }
+    }
+
+    if (payload.questions.length > 0 || (target.mode !== "patch" && payload.blocks.length === 0)) {
+      sendJson(response, 200, {
+        ok: true,
+        needsInput: true,
+        questions: payload.questions.length > 0
+          ? payload.questions
+          : ["I need a little more detail before I can write this report."]
+      });
+      return;
+    }
+
+    const warnings: string[] = [];
+    let operations = target.mode === "patch" ? payload.operations : [];
+
+    if (target.mode === "patch") {
+      const unknown = findUnknownBlockIds(operations, targetPage?.content ?? []);
+      if (unknown.length > 0) {
+        operations = operations.filter((operation) => !unknown.includes(operation.id));
+        warnings.push(
+          `I could not match ${unknown.length} line${unknown.length === 1 ? "" : "s"} on the page, so those edits were skipped.`
+        );
+      }
+      if (operations.length === 0) {
+        sendJson(response, 400, {
+          ok: false,
+          error: "The assistant's edits did not match any line on this page. Name the line you want changed."
+        });
+        return;
+      }
+    }
+
+    warnings.push(
+      ...findUnverifiedNumbers(
+        payload.blocks,
+        operations,
+        `${instruction}\n${pagePlainText(page)}\n${pagePlainText(targetPage)}`
+      )
+    );
+
+    // Only meaningful when the draft is the whole document. An append or a
+    // patch carries one section on purpose, so "you did not use 2,099" would be
+    // noise there rather than a finding.
+    if (target.mode === "create" || target.mode === "replace") {
+      warnings.push(...findUnusedNumbers(instruction, payload.blocks, operations));
+    }
+
+    const row = await createAiDraft(db, {
+      memberId: session.memberId,
+      memberName: session.memberName,
+      instruction,
+      pageId: target.pageId,
+      parentId: target.parentId,
+      mode: target.mode,
+      title: payload.title,
+      blocks: payload.blocks,
+      operations,
+      pageUpdatedAt: target.mode === "patch" ? targetPage?.updated_at ?? null : null,
+      summary: payload.summary,
+      warnings,
+      model: getAiModel(),
+      ttlSeconds: AI_DRAFT_TTL_SECONDS
+    });
+
+    const content = targetPage?.content ?? [];
+    const previewOperations = operations.map((operation) => ({
+      op: operation.op,
+      id: operation.id,
+      // For an insert the anchor text tells the moderator where the new
+      // blocks land; for an update or delete it is the line being replaced.
+      before: findBlockById(content, operation.id)?.text ?? "",
+      after: operation.op === "update" ? operation.text : "",
+      blocks: operation.op === "insert_after" ? operation.blocks : []
+    }));
+
+    sendJson(response, 200, {
+      ok: true,
+      needsInput: false,
+      draft: {
+        id: row.id,
+        mode: target.mode,
+        title: payload.title,
+        blocks: payload.blocks,
+        operations: previewOperations,
+        summary: payload.summary,
+        warnings,
+        pageId: target.pageId,
+        pageTitle: targetPage ? targetPage.title : null,
+        pagePath: target.pageId ? pathOf(target.pageId) : null,
+        parentId: target.parentId,
+        parentPath: target.parentId ? pathOf(target.parentId) : null,
+        expiresAt: row.expires_at
+      }
+    });
+    return;
+  }
+
+  if (action === "apply") {
+    const body = await readJsonBody(request);
+    if (!body) {
+      sendJson(response, 400, { ok: false, error: "Expected a JSON body." });
+      return;
+    }
+    const draftId = typeof body.draftId === "string" ? body.draftId : "";
+    if (!draftId) {
+      sendJson(response, 400, { ok: false, error: "A draft id is required." });
+      return;
+    }
+
+    const row = await getAiDraft(db, draftId, session.memberId);
+    if (!row) {
+      sendJson(response, 404, { ok: false, error: "Draft not found. Generate a new one." });
+      return;
+    }
+    if (row.consumed_at) {
+      sendJson(response, 409, { ok: false, error: "This draft was already applied." });
+      return;
+    }
+    if (isDraftExpired(row)) {
+      sendJson(response, 410, { ok: false, error: "This draft expired. Generate a new one." });
+      return;
+    }
+
+    if (row.page_id) {
+      const page = await getPageById(db, row.page_id);
+      if (!page) {
+        sendJson(response, 404, { ok: false, error: "The target page no longer exists." });
+        return;
+      }
+      if (page.created_by_member_id !== session.memberId) {
+        sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
+        return;
+      }
+
+      if (row.mode === "patch") {
+        // The operations address block ids from a specific revision of the
+        // page. If it has moved on, the ids may now mean something else.
+        if (!row.page_updated_at || row.page_updated_at !== page.updated_at) {
+          sendJson(response, 409, {
+            ok: false,
+            error: "The page changed after this draft was made. Generate a new draft."
+          });
+          return;
+        }
+        const result = applyBlockOperations(page.content, sanitizeOperations(row.operations));
+        if (result.applied === 0 || result.dropped.length > 0) {
+          sendJson(response, 409, {
+            ok: false,
+            error: "The lines this draft edits are no longer on the page. Generate a new draft."
+          });
+          return;
+        }
+        const updated = await updatePage(db, page.id, { content: result.blocks, memberId: session.memberId });
+        await consumeAiDraft(db, row.id);
+        sendJson(response, 200, { ok: true, page: updated, mode: "patch" });
+        return;
+      }
+
+      const blocks = sanitizeBlocks(row.blocks);
+      if (blocks.length === 0) {
+        sendJson(response, 400, { ok: false, error: "This draft has no content to apply." });
+        return;
+      }
+      const content = row.mode === "append" ? [...page.content, ...blocks] : blocks;
+      const updated = await updatePage(db, page.id, { content, memberId: session.memberId });
+      await consumeAiDraft(db, row.id);
+      sendJson(response, 200, { ok: true, page: updated, mode: row.mode });
+      return;
+    }
+
+    const blocks = sanitizeBlocks(row.blocks);
+    if (blocks.length === 0) {
+      sendJson(response, 400, { ok: false, error: "This draft has no content to apply." });
+      return;
+    }
+    const created = await createPage(db, {
+      parentId: row.parent_id,
+      title: row.title || "Untitled report",
+      content: blocks,
+      memberId: session.memberId,
+      memberName: session.memberName
+    });
+    await consumeAiDraft(db, row.id);
+    sendJson(response, 201, { ok: true, page: created, mode: "create" });
+    return;
+  }
+
+  sendJson(response, 400, { ok: false, error: `Unknown AI action: ${action}` });
+}
+
+/**
+ * Operations come back from `jsonb`, so they are re-read as plain data. This
+ * keeps a hand-edited row from introducing an operation shape the applier does
+ * not handle.
+ */
+function sanitizeOperations(input: unknown): BlockOperation[] {
+  if (!Array.isArray(input)) return [];
+  const operations: BlockOperation[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object") continue;
+    const candidate = raw as Record<string, unknown>;
+    const id = typeof candidate.id === "string" ? candidate.id : "";
+    if (!id) continue;
+    if (candidate.op === "delete") {
+      operations.push({ op: "delete", id });
+    } else if (candidate.op === "update" && typeof candidate.text === "string") {
+      operations.push({ op: "update", id, text: candidate.text });
+    } else if (candidate.op === "insert_after") {
+      operations.push({ op: "insert_after", id, blocks: sanitizeBlocks(candidate.blocks) });
+    }
+  }
+  return operations;
+}
+
 // Profile lookup lives here (rather than its own function) to stay within the
 // Vercel Hobby plan limit of 12 serverless functions.
 export default async function handler(request: any, response: any) {
@@ -476,6 +871,11 @@ export default async function handler(request: any, response: any) {
 
     if (url.searchParams.get("resource") === "pages") {
       await handlePages(request, response, url);
+      return;
+    }
+
+    if (url.searchParams.get("resource") === "ai") {
+      await handleAiAssistant(request, response, url);
       return;
     }
 

@@ -11,6 +11,7 @@ import { closeMemberDetail, openMemberDetail } from "./member-detail.js";
 import { defaultMemberRange, getMemberUrlParams, initMemberProfileControls, loadMemberProfile, openMemberProfile, renderMemberProfileHeader, showMemberTabButton, updateMemberUrlParams } from "./member-profile.js";
 import { loadMembers } from "./members.js";
 import { handleSharedPopState, initPages, loadPages, openPageByToken, renderSharedPage } from "./pages.js";
+import { initAiAssistant } from "./ai-assistant.js";
 import { loadProof } from "./proof.js";
 import { initProofReports } from "./proof-reports.js";
 import { state } from "./state.js";
@@ -22,6 +23,7 @@ import { $, $all, copyTextToButton, debounce, memberLink, wireSorting } from "./
 export async function init() {
   initDefaultDates();
   initPages();
+  initAiAssistant().catch(() => {});
   // Pages is always reachable; the panel itself explains the sign-in rule, so a
   // member never has to guess where the feature went when the session expires.
   onIdentityChange((name) => {

@@ -82,6 +82,12 @@ R2_BUCKET=
 R2_ACCESS_KEY_ID=
 R2_SECRET_ACCESS_KEY=
 R2_PUBLIC_BASE_URL=
+# Optional report assistant (Pages tab): OpenAI-compatible key, model and endpoint.
+OPENAI_API_KEY=
+AI_MODEL=
+AI_BASE_URL=
+# Optional comma-separated member ids allowed to use the assistant (default: betz)
+AI_ASSISTANT_ADMINS=betz
 ```
 
 `SUPABASE_ANON_KEY` is supported only as a fallback, but `SUPABASE_SERVICE_ROLE_KEY` is recommended because the bot runs server-side and performs trusted writes.
@@ -351,11 +357,86 @@ the edit rule for the body.
 The browser downscales to a 1600 px longest edge before sending, so a phone
 photo fits inside Vercel's request limit without the member doing anything.
 
+### Report assistant (AI drafts)
+
+An admin can describe a report in plain language and get page blocks back:
+
+```
+Write my report for week 4 of November.
+Handled 40 support ticket conversations.
+2 faucet-ban reports still waiting on the team.
+```
+
+The assistant picks the page from the instruction: name a page that already
+exists ("do my report for week 4 of November") and it writes there; ask for a new
+one ("create a week 4 report under Monthly reports") and it creates it under the
+parent you named. The **Write into** picker overrides that when you want to be
+explicit — "Auto" leaves the choice to the instruction.
+
+A page the instruction names but that is not open gets a **second pass**: the
+model is shown that page's blocks and asked again, so it can patch lines it could
+not see and cannot replace a page blind.
+
+It can also edit what is already on a page. If the instruction changes specific
+lines, the draft is a **patch**: a list of `update`, `delete` and `insert_after`
+operations against block ids from the page it was shown, previewed as
+before/after lines. Otherwise the draft replaces the page or appends a section to
+it. A patch needs the page's block ids, which is why a named page that is not
+open is loaded first — a patch is never guessed at.
+
+It is **two-step by design**:
+
+1. `POST ?resource=ai&action=draft` — the model's blocks are stored in
+   `public.ai_drafts` and returned only as a preview.
+2. `POST ?resource=ai&action=apply` — the body carries the **draft id and
+   nothing else**. The server reads the blocks back from the row, so the content
+   that gets written is exactly the content that was previewed; a browser cannot
+   swap in different blocks between the two calls.
+
+Other rules worth knowing:
+
+- **Admins only.** `AI_ASSISTANT_ADMINS` is a comma-separated member-id list
+  (default `betz`). Everyone else gets `403`, and the panel stays hidden.
+- **Creator only.** A draft can only target a page the same member created. That
+  is checked when the draft is made (before the model call) and again on apply,
+  so a page that changes owner in between is still protected.
+- **Single use, one hour.** `expires_at` is `AI_DRAFT_TTL_SECONDS` ahead;
+  applying twice returns `409`, an expired draft returns `410`.
+- **Patches cannot hit a moved page.** A `patch` draft records the page's
+  `updated_at`; if the page is saved in between, apply returns `409` and a fresh
+  draft is needed, because the block ids it edits may now point somewhere else.
+  An operation naming a block that is not on the page is dropped from the
+  preview with a warning rather than guessed at.
+- **Figures are checked both ways.** Every number in the draft must already
+  appear in the instruction or on the page, or it is flagged as invented. And
+  every figure the moderator typed must appear in a draft that is meant to be the
+  whole page, or it is flagged as dropped — a report that quietly leaves out
+  "49 participants" reads as complete and is not. Figures written as words
+  ("forty", "two") count, query strings in a reference link count, and the digits
+  inside a contract address do not.
+- **A cut-off reply is an error.** If the model hits its output limit the request
+  fails with a message asking for fewer sections, rather than storing half a
+  report that looks finished.
+- **Missing detail is asked for, not guessed.** If the model needs a figure it
+  does not have, it returns questions and no draft is stored.
+- **Output goes through the same sanitiser** as a manual save
+  (`sanitizeBlocks`), so an oversized table or a bad block is dropped exactly as
+  it would be from the editor.
+
+Set `OPENAI_API_KEY` to turn it on (`AI_MODEL` defaults to `gpt-4o-mini`, and
+`AI_BASE_URL` overrides the endpoint for a compatible provider). Without a key
+the endpoint answers `503` and the panel says it is not configured. Drafts are
+capped at 20 per member per hour.
+
 ### Running the tests
 
 `tests/pages.test.mjs` exercises the real handler against a stub of the Supabase
 REST endpoints, so the login check, the creator-only rule, share tokens,
 sanitisation and the delete cascade all run as they do in production.
+`tests/ai-assistant.test.mjs` does the same for the assistant, stubbing both
+PostgREST and the OpenAI endpoint so the admin gate, page targeting, patch
+operations, the stale-page guard, the draft lifecycle and the "apply by id only"
+guarantee are covered.
 `tests/telegram-login.test.mjs` does the same for the login endpoints, signing a
 real `initData` payload with a test bot token.
 

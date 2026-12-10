@@ -1923,3 +1923,77 @@ table.pg-table-editing td { padding: 0; }
 .pg-table-btn.is-active { background: rgb(13 148 136); border-color: rgb(13 148 136); color: white; }
 .pg-table-btn-danger { color: rgb(185 28 28); border-color: rgb(252 165 165); }
 .dark .pg-table-btn-danger { color: rgb(252 165 165); }
+
+/* ── Report assistant (Pages tab) ─────────────────────────────────────────── */
+.pg-ai {
+  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  padding: 14px 16px;
+}
+.pg-ai-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pg-ai-head h3 { margin: 0; font-size: 14px; font-weight: 700; }
+.pg-ai-chip {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: rgb(238 242 255); color: rgb(67 56 202);
+  border: 1px solid rgb(199 210 254);
+}
+.dark .pg-ai-chip { background: rgb(49 46 129 / 0.35); color: rgb(199 210 254); border-color: rgb(67 56 202 / 0.5); }
+.pg-ai-target { margin: 6px 0 10px; font-size: 12px; color: rgb(100 116 139); }
+.pg-ai-input {
+  width: 100%; resize: vertical; min-height: 84px;
+  border: 1px solid rgb(203 213 225); border-radius: 10px;
+  padding: 10px 12px; font: inherit; font-size: 13.5px; line-height: 1.5;
+  background: white; color: inherit; outline: none;
+}
+.dark .pg-ai-input { background: rgb(15 23 42); border-color: rgb(51 65 85); }
+.pg-ai-input:focus { border-color: rgb(99 102 241); box-shadow: 0 0 0 3px rgb(99 102 241 / 0.15); }
+.pg-ai-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.pg-ai-hint { font-size: 11.5px; color: rgb(100 116 139); }
+.pg-ai-error {
+  margin: 8px 0 0; font-size: 12.5px; color: rgb(185 28 28);
+  background: rgb(254 242 242); border: 1px solid rgb(254 202 202);
+  border-radius: 8px; padding: 8px 10px;
+}
+.pg-ai-note { margin: 8px 0 0; font-size: 12.5px; color: rgb(100 116 139); }
+.pg-ai-preview { margin-top: 12px; border-top: 1px dashed rgb(203 213 225); padding-top: 12px; }
+.pg-ai-preview-summary { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.pg-ai-preview-meta { margin: 0 0 8px; font-size: 11.5px; color: rgb(100 116 139); }
+.pg-ai-warn {
+  margin: 0 0 10px; font-size: 12.5px;
+  background: rgb(255 251 235); border: 1px solid rgb(253 230 138);
+  color: rgb(146 64 14); border-radius: 8px; padding: 8px 10px;
+}
+.pg-ai-questions { font-size: 13px; }
+.pg-ai-questions ul { margin: 6px 0 0; padding-left: 18px; }
+.pg-ai-blocks { max-height: 340px; overflow: auto; padding: 4px 2px; }
+.pg-ai-block { margin: 0 0 6px; font-size: 13px; line-height: 1.5; }
+.pg-ai-block-heading { font-weight: 700; font-size: 13.5px; }
+.pg-ai-table { border-collapse: collapse; margin: 6px 0 10px; font-size: 12.5px; }
+.pg-ai-table td { border: 1px solid rgb(203 213 225); padding: 4px 8px; }
+.dark .pg-ai-table td { border-color: rgb(51 65 85); }
+
+.pg-ai-target-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.pg-ai-target-label { font-size: 12px; color: rgb(100 116 139); }
+.pg-ai-select {
+  flex: 1 1 240px; max-width: 420px; min-width: 0;
+  padding: 5px 8px; border-radius: 8px; font: inherit; font-size: 12.5px;
+  border: 1px solid rgb(203 213 225); background: white; color: inherit;
+}
+.dark .pg-ai-select { background: rgb(15 23 42); border-color: rgb(51 65 85); }
+.pg-ai-ops { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; }
+.pg-ai-op { padding: 8px 0; border-bottom: 1px dashed rgb(226 232 240); font-size: 12.5px; line-height: 1.5; }
+.dark .pg-ai-op { border-color: rgb(51 65 85); }
+.pg-ai-op-tag {
+  display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em;
+}
+.pg-ai-op-update { background: rgb(224 231 255); color: rgb(55 48 163); }
+.pg-ai-op-delete { background: rgb(254 226 226); color: rgb(153 27 27); }
+.pg-ai-op-insert { background: rgb(220 252 231); color: rgb(22 101 52); }
+.pg-ai-op-before { color: rgb(100 116 139); text-decoration: line-through; }
+.pg-ai-op-anchor { color: rgb(71 85 105); font-style: italic; }
+.pg-ai-op-arrow { margin: 0 6px; color: rgb(148 163 184); }
+.pg-ai-op-after { font-weight: 600; }
