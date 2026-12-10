@@ -229,6 +229,14 @@ export interface AiTreePage {
 
 const WEEK_TITLE_PATTERN = /^\s*week\s*(\d{1,2})\b/i;
 
+/** "december" → "november", "january" → "december". */
+export function previousMonthOf(monthName: string | null): string | null {
+  if (!monthName) return null;
+  const index = MONTH_NAMES.indexOf(monthName.toLowerCase());
+  if (index < 0) return null;
+  return MONTH_NAMES[(index + MONTH_NAMES.length - 1) % MONTH_NAMES.length];
+}
+
 export function weekNumberOf(title: string): number | null {
   const match = WEEK_TITLE_PATTERN.exec(title);
   return match ? Number(match[1]) : null;
@@ -311,8 +319,18 @@ export function findPreviousReportPageId(
       const lastWeek = weeksUnder(siblings[index]).sort(byWeekDesc).find(hasContent);
       if (lastWeek) return lastWeek.id;
     }
-    return null;
   }
+
+  // A month whose weeks are blocks inside one page has no week pages at all:
+  // the report before this one is that page, so the page itself is the shape.
+  const previousMonth = previousMonthOf(period.monthName);
+  if (previousMonth) {
+    const holder = [...pages].reverse().find(
+      (page) => new RegExp(`^\\s*${previousMonth}\\b`, "i").test(page.title) && hasContent(page)
+    );
+    if (holder) return holder.id;
+  }
+  if (monthPage) return null;
 
   // No month named: the newest report that is not the one being written.
   const newestFirst = weekPages.filter(hasContent).reverse();

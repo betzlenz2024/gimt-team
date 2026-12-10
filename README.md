@@ -520,6 +520,10 @@ Three rules keep the result from coming out thin:
 A page the moderator opened and named explicitly still wins over the previous
 report: that choice is deliberate.
 
+A month whose weeks are **blocks inside one page** has no week pages at all, so
+the page holding the previous month's report becomes the shape instead. That is
+the common tree here: one page per month, the weekly reports written inside it.
+
 When the tree has no earlier report page to copy — a month whose weeks are
 blocks inside one page has no week pages — the assistant falls back to a
 **house example**: one finished report kept in `src/lib/report-example.ts`. It is

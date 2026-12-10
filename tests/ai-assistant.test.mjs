@@ -2221,3 +2221,70 @@ test("the same words with a report request still write", async () => {
   assert.ok(drafted.json().draft, "a request with a greeting still produces a draft");
   assert.doesNotMatch(lastModelPrompt, /This turn is conversation only/);
 });
+
+
+test("a month whose weeks live inside one page still gives a shape", async () => {
+  const { findPreviousReportPageId, previousMonthOf } = await import("../.test-build/src/lib/ai-assistant.js");
+
+  assert.equal(previousMonthOf("december"), "november");
+  assert.equal(previousMonthOf("january"), "december");
+  assert.equal(previousMonthOf(null), null);
+
+  // The real tree: one page per month, the weeks are blocks inside it.
+  const pages = [
+    { id: "nov", parentId: null, title: "November 2026 Community Moderation Monthly Report" },
+    { id: "dec", parentId: null, title: "December 2026 Community Moderation Monthly Report" }
+  ];
+  const blocks = new Map([["nov", 40]]);
+
+  assert.equal(
+    findPreviousReportPageId(pages, blocks, { weekNumber: 1, monthName: "december" }, ["dec"]),
+    "nov",
+    "no week pages: the previous month's page is the report before this one"
+  );
+  assert.equal(
+    findPreviousReportPageId(pages, new Map([["dec", 12]]), { weekNumber: 1, monthName: "december" }, ["dec"]),
+    null,
+    "the page being written is never its own reference, even as a month page"
+  );
+  assert.equal(
+    findPreviousReportPageId(pages, new Map(), { weekNumber: 1, monthName: "december" }, ["dec"]),
+    null,
+    "an empty previous month is not a shape either"
+  );
+});
+
+test("the previous month page reaches the model as the reference", async (t) => {
+  reset();
+  // A fresh member, so the per-member assistant rate limit is not shared with
+  // the rest of the suite.
+  const admins = process.env.AI_ASSISTANT_ADMINS;
+  process.env.AI_ASSISTANT_ADMINS = "betz,perla";
+  t.after(() => {
+    if (admins === undefined) delete process.env.AI_ASSISTANT_ADMINS;
+    else process.env.AI_ASSISTANT_ADMINS = admins;
+  });
+  const cookie = await sessionCookie("perla", "Perla");
+  await createPage(cookie, "November 2026 Community Moderation Monthly Report", [
+    { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+    { type: "paragraph", text: "Week 4: 40 support ticket conversations handled." }
+  ]);
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPath: ["December 2026", "December Week 1: December 1–7"],
+    title: "December Week 1: December 1–7"
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december. Handled 40 support ticket conversations." }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.match(lastModelPrompt, /Reference report \(read-only/);
+  assert.match(lastModelPrompt, /Week 4: 40 support ticket conversations handled/);
+  assert.doesNotMatch(lastModelPrompt, /House example/);
+});
