@@ -90,7 +90,6 @@ const measure = (label, payload) => {
 };
 
 const base = { instruction: INSTRUCTION, page: null, candidates: [], openPageId: null, history: [] };
-measure("A instruction only", await requestAiDraft({ ...base }));
 measure("B instruction + house example", await requestAiDraft({ ...base, exampleReport: REPORT_EXAMPLE }));
 measure("C instruction + previous report", await requestAiDraft({ ...base, referencePage, referencePath: "November 2026" }));
 // The month page holds the four weeks. The app hands their text to the model,
