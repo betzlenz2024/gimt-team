@@ -60,16 +60,17 @@ export async function recordAiReport(
   const report = input.report.trim().slice(0, AI_REPORT_TEXT_LIMIT);
   if (!instruction || !report) return;
 
+  // PostgREST refuses a bulk insert whose rows do not share the same keys
+  // (PGRST102), so both rows carry every column, null where it does not apply.
+  const row = {
+    member_id: input.memberId,
+    summary: input.summary?.trim() || null,
+    page_id: input.pageId ?? null,
+    draft_id: input.draftId ?? null
+  };
   await db.insert("ai_messages", [
-    { member_id: input.memberId, role: "user", content: instruction },
-    {
-      member_id: input.memberId,
-      role: "assistant",
-      content: report,
-      summary: input.summary?.trim() || null,
-      page_id: input.pageId ?? null,
-      draft_id: input.draftId ?? null
-    }
+    { ...row, role: "user", content: instruction },
+    { ...row, role: "assistant", content: report }
   ]);
 
   await pruneAiMessages(db, input.memberId);

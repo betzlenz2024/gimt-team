@@ -108,6 +108,16 @@ globalThis.fetch = async (input, init = {}) => {
   if (method === "POST") {
     const payload = JSON.parse(init.body);
     const list = Array.isArray(payload) ? payload : [payload];
+    // PostgREST rejects a bulk insert whose rows do not share the same keys:
+    // {"code":"PGRST102","message":"All object keys must match"}. A report log
+    // written as two differently shaped rows failed this way in production.
+    const keySets = new Set(list.map((row) => Object.keys(row).sort().join(",")));
+    if (keySets.size > 1) {
+      return jsonResponse(
+        { code: "PGRST102", message: "All object keys must match" },
+        400
+      );
+    }
     const created = list.map((row) => newRow(row));
     rows.push(...created);
     return jsonResponse(created.map((row) => ({ ...row })), 201);
@@ -1745,4 +1755,196 @@ test("a number that cannot be traced keeps the draft waiting", async () => {
   assert.equal(drafted.json().applied, false, "2,099 is not in the instruction");
   assert.match(drafted.json().draft.warnings.join(" "), /2099/);
   assert.equal(store.pages.some((page) => page.title === "December 2026"), false, "nothing was written");
+});
+
+
+test("a report is logged as two rows that PostgREST accepts", async () => {
+  reset();
+  const cookie = await sessionCookie("hist2", "Hist Two");
+  nextModelReply = { ...REPORT_REPLY, mode: "create", targetPath: ["December 2026", "Week 1: December 1–7"] };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets." }
+  });
+  assert.equal(drafted.statusCode, 200, "the log must not fail the request");
+
+  const logged = store.ai_messages || [];
+  assert.equal(logged.length, 2);
+  assert.deepEqual(logged.map((row) => row.role), ["user", "assistant"]);
+  assert.deepEqual(
+    Object.keys(logged[0]).sort(),
+    Object.keys(logged[1]).sort(),
+    "both rows carry the same columns, or PostgREST answers PGRST102"
+  );
+  assert.match(logged[1].content, /Handled 40 support ticket conversations/);
+  assert.equal(logged[1].page_id, drafted.json().page.id);
+});
+
+test("a failing log does not throw the report away", async () => {
+  reset();
+  const cookie = await sessionCookie("hist2", "Hist Two");
+  nextModelReply = { ...REPORT_REPLY, mode: "create", targetPath: ["December 2026", "Week 1: December 1–7"] };
+
+  // Break the log table only, the way a missing column would.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/rest/v1/ai_messages") && (init.method || "GET") === "POST") {
+      return jsonResponse({ code: "PGRST204", message: "Could not find the column" }, 400);
+    }
+    return realFetch(input, init);
+  };
+  try {
+    const drafted = await call(`${AI}&action=draft`, {
+      method: "POST",
+      cookie,
+      body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets." }
+    });
+    assert.equal(drafted.statusCode, 200);
+    assert.equal(drafted.json().applied, true);
+    assert.ok(store.pages.find((page) => page.title === "Week 1: December 1–7"), "the report was still written");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+
+test("the moderator's real week 4 message produces the ten-section report", async () => {
+  reset();
+  const cookie = await sessionCookie("nena", "Nena");
+  const instruction = `Please do my report week 4 of November
+
+for bug report maybe yung sa banned faucet bug ata yan. 2 reported bug sa banned wallet sa faucet contract, not still getting response from the team.
+
+Handled 40 support ticket conversations.
+• Reference: https://gimtteam.vercel.app/?member=betz&from=2026-11-23&to=2026-11-30
+
+Verified here — all wallets: 2,099
+Verified here — new wallets only: 45
+Completed sign-ups : 306
+KwentoFi-verified claimers: 7
+Overall KwentoFi claimers : 678
+Total Confirmed Claims: 6710
+
+contributor Betz, and omar
+Betz lenz KwentoFi builder and one of the contributor
+november 15 to 21 we have 49 total participants/disbursement from community treasury vault reference here: https://kwentofi.live/community-vault/withdrawals?start_date=2026-11-15&end_date=2026-11-21 here is the smart contract for Community Cards https://celoscan.io/address/0x4C0D1F17E83776Aa696848B870444e54Ec3A2203
+
+short note: the community treasury vault was designed for Daily quiz earnings and community engagement. the community card was designed as ledger means no admin can edit the amount of earnings from community to avoid manipulation from ledger community card balance.
+new feature is Daily task which is for community engagement and promoting financial inclusion on the social media like twitter.
+
+note: dont forget the next week focus, and this week focusd was mentioned last week thanks`;
+
+  const bullets = (items) => items.map((text) => ({ type: "paragraph", text }));
+  nextModelReply = {
+    reply: "Wrote your November week 4 report and saved it under November 2026.",
+    mode: "create",
+    targetPath: ["November 2026", "Week 4: November 24–30"],
+    title: "Week 4: November 24–30",
+    summary: "Writes the November week 4 report in the ten-section template.",
+    questions: [],
+    operations: [],
+    blocks: [
+      { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+      { type: "heading", level: 2, text: "November Week 4 (November 24–30, 2026)" },
+      { type: "heading", level: 3, text: "1. Moderation & Community Health" },
+      ...bullets(["Handled 40 support ticket conversations across the week."]),
+      { type: "heading", level: 3, text: "2. User Support & Onboarding" },
+      ...bullets(["**Completed sign-ups:** 306", "**KwentoFi-verified claimers:** 7", "**Overall KwentoFi claimers:** 678"]),
+      { type: "heading", level: 3, text: "3. Recurring Issues & Technical Follow-ups" },
+      ...bullets(["2 reported bugs on banned wallets in the faucet contract are still waiting for a reply from the team."]),
+      { type: "heading", level: 3, text: "4. Community & Ecosystem Support" },
+      ...bullets(["49 total participants and disbursements from the community treasury vault, November 15 to 21."]),
+      { type: "heading", level: 3, text: "5. Metrics, Figures & Evidence" },
+      {
+        type: "table",
+        header: true,
+        rows: [
+          ["Metric", "Value"],
+          ["Support tickets", "40"],
+          ["All wallets verified", "2,099"],
+          ["New wallets verified", "45"],
+          ["Completed sign-ups", "306"],
+          ["KwentoFi-verified claimers", "7"],
+          ["Overall KwentoFi claimers", "678"],
+          ["Total confirmed claims", "6,710"]
+        ]
+      },
+      ...bullets(["**Metric Definitions** — verified wallets: wallets confirmed through the reference page."]),
+      { type: "heading", level: 3, text: "6. Key Outcomes" },
+      ...bullets(["The community card ledger kept treasury balances out of admin hands."]),
+      { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
+      ...bullets(["1. Follow up on the banned wallet bug reports.", "2. Promote the new Daily task feature."]),
+      { type: "heading", level: 3, text: "8. Challenges Encountered" },
+      ...bullets(["No response from the team on the 2 reported bugs."]),
+      { type: "heading", level: 3, text: "9. Additional Notes & Recommendations" },
+      ...bullets(["Daily task is aimed at community engagement and financial inclusion on Twitter."]),
+      { type: "heading", level: 3, text: "10. Overall Contribution" },
+      ...bullets(["Supported 40 conversations and helped 49 participants through the treasury vault."])
+    ]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction }
+  });
+
+  assert.equal(drafted.statusCode, 200, JSON.stringify(drafted.json()));
+  assert.deepEqual(drafted.json().draft.warnings, [], "every figure comes from the instruction");
+  assert.equal(drafted.json().applied, true, "a new page cannot lose anything");
+
+  const november = store.pages.find((page) => page.title === "November 2026");
+  const week4 = store.pages.find((page) => page.title === "Week 4: November 24–30");
+  assert.ok(november, "November 2026 was created");
+  assert.ok(week4, "Week 4 was created");
+  assert.equal(week4.parent_id, november.id);
+
+  const headings = week4.content.filter((block) => block.type === "heading").map((block) => block.text);
+  assert.equal(headings.length, 12, "title, period line and ten sections");
+  for (const section of [
+    "1. Moderation & Community Health", "2. User Support & Onboarding",
+    "3. Recurring Issues & Technical Follow-ups", "4. Community & Ecosystem Support",
+    "5. Metrics, Figures & Evidence", "6. Key Outcomes", "7. Next Week Focus Areas",
+    "8. Challenges Encountered", "9. Additional Notes & Recommendations", "10. Overall Contribution"
+  ]) {
+    assert.ok(headings.includes(section), `${section} is present`);
+  }
+
+  const logged = store.ai_messages || [];
+  assert.equal(logged.length, 2);
+  assert.equal(logged[1].page_id, week4.id, "the log points at the page that was written");
+  assert.deepEqual(Object.keys(logged[0]).sort(), Object.keys(logged[1]).sort());
+});
+
+
+test("section numbers and dates are not counted as figures", async () => {
+  reset();
+  const cookie = await sessionCookie("omar", "Omar");
+  nextModelReply = {
+    reply: "Wrote it.",
+    mode: "create",
+    targetPath: ["November 2026", "Week 4: November 24–30"],
+    title: "Week 4: November 24–30",
+    blocks: [
+      { type: "heading", level: 2, text: "November Week 4 (November 24–30, 2026)" },
+      { type: "heading", level: 3, text: "1. Moderation & Community Health" },
+      { type: "paragraph", text: "1. Handled 40 support ticket conversations." },
+      { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
+      { type: "paragraph", text: "Follow up on the 2 reported bugs." }
+    ],
+    operations: [], summary: "Writes it.", questions: []
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 4 of november. 2 reported bugs. Handled 40 support tickets." }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.deepEqual(drafted.json().draft.warnings, [], "only real figures are checked");
+  assert.equal(drafted.json().applied, true, "so it saves without a click");
 });
