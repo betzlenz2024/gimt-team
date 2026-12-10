@@ -96,6 +96,10 @@ globalThis.fetch = async (input, init = {}) => {
       found = [...found].sort((a, b) => (a[field] > b[field] ? 1 : a[field] < b[field] ? -1 : 0));
       if (dir === "desc") found.reverse();
     }
+    const offset = Number(searchParams.get("offset") || 0);
+    if (offset > 0) found = found.slice(offset);
+    const limitParam = searchParams.get("limit");
+    if (limitParam) found = found.slice(0, Number(limitParam));
     return jsonResponse(found.map((row) => ({ ...row })));
   }
 
@@ -1171,4 +1175,97 @@ test("a cut tree keeps the pages under the one that is open", () => {
 
   const all = prioritiseOutlineRows(rows, null, 10).map((row) => row.id);
   assert.deepEqual(all, ["old", "root", "aug", "aug1", "other"], "no root keeps the given order");
+});
+
+
+test("the conversation is stored, so a refresh still has it", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+
+  nextModelReply = {
+    reply: "June 2026 and July 2026 have no report yet.",
+    mode: "replace", blocks: [], operations: [], summary: "", questions: []
+  };
+  const answered = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "tignan mo kung alin ang wala pang report" }
+  });
+  assert.equal(answered.statusCode, 200);
+
+  // A fresh browser asks for the history; nothing was kept in memory.
+  const history = await call(`${AI}&action=history`, { cookie });
+  assert.equal(history.statusCode, 200);
+  const messages = history.json().messages;
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0].role, "user");
+  assert.equal(messages[0].content, "tignan mo kung alin ang wala pang report");
+  assert.equal(messages[1].role, "assistant");
+  assert.equal(messages[1].content, "June 2026 and July 2026 have no report yet.");
+  assert.equal(store.ai_messages.length, 2);
+});
+
+test("a drafted report is remembered with its summary", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  nextModelReply = REPORT_REPLY;
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Write my report. Handled 40 support tickets." }
+  });
+  assert.equal(drafted.statusCode, 200);
+
+  const messages = (await call(`${AI}&action=history`, { cookie })).json().messages;
+  const assistant = messages.find((message) => message.role === "assistant");
+  assert.equal(assistant.summary, "Adds a moderation report for the week.");
+  assert.equal(assistant.draftId, drafted.json().draft.id, "the draft is linked, not guessed");
+
+  // The next turn carries the conversation, so "yung report mo" has a referent.
+  nextModelReply = { reply: "It covered 40 support tickets.", mode: "replace", blocks: [], operations: [], summary: "", questions: [] };
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction: "ano yung ginawa mong report?",
+      history: messages.map((message) => ({ role: message.role, content: message.content }))
+    }
+  });
+  assert.match(lastModelPrompt, /Write my report\. Handled 40 support tickets\./);
+});
+
+test("one member never reads another member's conversation", async () => {
+  reset();
+  const betz = await sessionCookie("betz", "Betz");
+  const omar = await sessionCookie("omar", "Omar");
+  nextModelReply = {
+    reply: "Noted.", mode: "replace", blocks: [], operations: [], summary: "", questions: []
+  };
+  await call(`${AI}&action=draft`, { method: "POST", cookie: betz, body: { instruction: "Betz private note" } });
+
+  const omarHistory = await call(`${AI}&action=history`, { cookie: omar });
+  assert.deepEqual(omarHistory.json().messages, []);
+
+  const betzHistory = await call(`${AI}&action=history`, { cookie: betz });
+  assert.equal(betzHistory.json().messages.length, 2);
+});
+
+test("clearing the conversation removes only that member's messages", async () => {
+  reset();
+  const betz = await sessionCookie("betz", "Betz");
+  const omar = await sessionCookie("omar", "Omar");
+  nextModelReply = {
+    reply: "Noted.", mode: "replace", blocks: [], operations: [], summary: "", questions: []
+  };
+  await call(`${AI}&action=draft`, { method: "POST", cookie: betz, body: { instruction: "Betz note" } });
+  await call(`${AI}&action=draft`, { method: "POST", cookie: omar, body: { instruction: "Omar note" } });
+
+  const cleared = await call(`${AI}&action=clear`, { method: "POST", cookie: betz, body: {} });
+  assert.equal(cleared.statusCode, 200);
+  assert.deepEqual((await call(`${AI}&action=history`, { cookie: betz })).json().messages, []);
+  assert.equal((await call(`${AI}&action=history`, { cookie: omar })).json().messages.length, 2);
+
+  const getClear = await call(`${AI}&action=clear`, { cookie: betz });
+  assert.equal(getClear.statusCode, 405, "a link cannot wipe the conversation");
 });

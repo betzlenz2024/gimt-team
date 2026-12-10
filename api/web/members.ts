@@ -1,4 +1,5 @@
 import { TEAM_SCHEDULE } from "../../src/lib/team-schedule.js";
+import { clearAiMessages, listAiMessages, recordAiExchange } from "../../src/lib/ai-messages.js";
 import { findRegistrationByUser, getMemberProfile, listMemberProfiles, listRegistrations } from "../../src/lib/repository.js";
 import {
   buildPageTree,
@@ -538,6 +539,33 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
 
   const db = getSupabase();
 
+  if (action === "history") {
+    const messages = await listAiMessages(db, session.memberId);
+    sendJson(response, 200, {
+      ok: true,
+      messages: messages.map((message) => ({
+        id: message.id,
+        role: message.role,
+        content: message.content,
+        summary: message.summary,
+        pageId: message.page_id,
+        draftId: message.draft_id,
+        createdAt: message.created_at
+      }))
+    });
+    return;
+  }
+
+  if (action === "clear") {
+    if (request.method !== "POST") {
+      sendJson(response, 405, { ok: false, error: "Use POST to clear the conversation." });
+      return;
+    }
+    await clearAiMessages(db, session.memberId);
+    sendJson(response, 200, { ok: true });
+    return;
+  }
+
   if (action === "draft") {
     if (!isAiConfigured()) {
       sendJson(response, 503, { ok: false, error: "The report assistant is not configured yet." });
@@ -714,18 +742,25 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       payload.questions.length === 0 &&
       payload.reply
     ) {
+      await recordAiExchange(db, {
+        memberId: session.memberId,
+        instruction,
+        reply: payload.reply
+      });
       sendJson(response, 200, { ok: true, needsInput: false, reply: payload.reply });
       return;
     }
 
     if (payload.questions.length > 0 || (target.mode !== "patch" && payload.blocks.length === 0)) {
-      sendJson(response, 200, {
-        ok: true,
-        needsInput: true,
-        questions: payload.questions.length > 0
-          ? payload.questions
-          : ["I need a little more detail before I can write this report."]
+      const questions = payload.questions.length > 0
+        ? payload.questions
+        : ["I need a little more detail before I can write this report."];
+      await recordAiExchange(db, {
+        memberId: session.memberId,
+        instruction,
+        reply: payload.reply || `The assistant needs more detail: ${questions.join(" ")}`
       });
+      sendJson(response, 200, { ok: true, needsInput: true, questions });
       return;
     }
 
@@ -796,6 +831,17 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       after: operation.op === "update" ? operation.text : "",
       blocks: operation.op === "insert_after" ? operation.blocks : []
     }));
+
+    // The draft is part of the conversation: "ano yung report na ginawa mo?"
+    // has to be answerable after a refresh, when the preview is long gone.
+    await recordAiExchange(db, {
+      memberId: session.memberId,
+      instruction,
+      reply: payload.reply || `I drafted ${target.mode === "create" ? "a new page" : "content"} for this.`,
+      summary: payload.summary || payload.title || null,
+      pageId: target.pageId,
+      draftId: row.id
+    });
 
     sendJson(response, 200, {
       ok: true,

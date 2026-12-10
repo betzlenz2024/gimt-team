@@ -466,3 +466,20 @@ create table if not exists public.ai_drafts (
 
 create index if not exists ai_drafts_member_idx on public.ai_drafts(member_id, created_at desc);
 create index if not exists ai_drafts_page_idx on public.ai_drafts(page_id);
+
+-- The assistant's conversation, so "ano yung report na ginawa mo?" still has an
+-- answer after a refresh. One row per message; nothing clears it automatically,
+-- and a member can wipe their own with the Clear button.
+create table if not exists public.ai_messages (
+  id uuid primary key default gen_random_uuid(),
+  member_id text not null,
+  role text not null check (role in ('user', 'assistant')),
+  content text not null,
+  -- One line about the draft that came with an assistant reply, if any.
+  summary text,
+  page_id uuid references public.pages(id) on delete set null,
+  draft_id uuid references public.ai_drafts(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists ai_messages_member_idx on public.ai_messages(member_id, created_at desc);
