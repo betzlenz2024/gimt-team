@@ -1,9 +1,12 @@
-// Report assistant: a command box above the Pages editor.
+// Report assistant: a toggle that opens a sheet over the dashboard.
 //
 // The flow is deliberately two-step. "Generate draft" asks the server to build
 // page content from a plain-language instruction and stores it as a draft; the
 // page is only written after "Proceed", and the browser sends nothing but the
 // draft id. That keeps the preview and the write the same content.
+//
+// The transcript is display-only. The model is stateless — every request carries
+// the instruction plus one page — so earlier turns are never re-sent to it.
 
 import { state } from "./state.js";
 import { $, escapeHtml, fetchJson, postJson } from "./utils.js";
@@ -11,13 +14,19 @@ import { loadPages, openPage } from "./pages.js";
 
 const AI_API = "/api/web/members?resource=ai";
 
-let panel = null;
+let overlay = null;
+let fab = null;
+let transcriptEl = null;
+let inputEl = null;
+let selectEl = null;
 let status = null;
-let draft = null;
 let busy = false;
-let instructionText = "";
-let errorMessage = "";
 let targetPageId = "";
+let lastFocus = null;
+let turnSeq = 0;
+
+/** Display-only history of this session. Only a pending draft is interactive. */
+let turns = [];
 
 function currentPage() {
   return state.pages.current;
@@ -42,16 +51,15 @@ function targetLabel() {
 }
 
 function renderTargetOptions() {
-  const select = $("#pg-ai-target");
-  if (!select) return;
+  if (!selectEl) return;
   const pages = editablePages();
   const options = [
     `<option value="">Auto (from my instruction)</option>`,
     ...pages.map((page) => `<option value="${escapeHtml(page.id)}">${escapeHtml(pageTitle(page))}</option>`)
   ];
-  select.innerHTML = options.join("");
-  select.value = pages.some((page) => page.id === targetPageId) ? targetPageId : "";
-  targetPageId = select.value;
+  selectEl.innerHTML = options.join("");
+  selectEl.value = pages.some((page) => page.id === targetPageId) ? targetPageId : "";
+  targetPageId = selectEl.value;
 }
 
 function renderBlocks(blocks) {
@@ -91,77 +99,22 @@ function renderOperations(operations) {
     .join("");
 }
 
-function render() {
-  if (!panel || !status) return;
-
-  if (!status.admin) {
-    panel.hidden = true;
-    panel.innerHTML = "";
-    return;
+function draftFooter(turn) {
+  if (turn.state === "pending") {
+    return `<div class="pg-ai-actions">
+      <button type="button" class="pg-btn pg-btn-primary" data-ai-apply="${turn.id}">Proceed — apply this draft</button>
+      <button type="button" class="pg-btn" data-ai-cancel="${turn.id}">Cancel</button>
+    </div>`;
   }
-  panel.hidden = false;
-
-  const header = `
-    <div class="pg-ai-head">
-      <h3>✨ Report assistant</h3>
-      <span class="pg-ai-chip">${escapeHtml(status.model || "model")}</span>
-    </div>
-    <div class="pg-ai-target-row">
-      <label class="pg-ai-target-label" for="pg-ai-target">Write into</label>
-      <select id="pg-ai-target" class="pg-ai-select"></select>
-    </div>
-    <p class="pg-ai-target">${targetLabel()}</p>
-  `;
-
-  if (!status.configured) {
-    panel.innerHTML = `${header}
-      <p class="pg-ai-note">Not configured. Add <code>OPENAI_API_KEY</code> to the deployment environment to turn it on.</p>`;
-    return;
+  if (turn.state === "applied") {
+    return `<p class="pg-ai-note">Applied${turn.appliedTo ? ` to “${escapeHtml(turn.appliedTo)}”` : ""}.</p>`;
   }
-
-  const error = errorMessage
-    ? `<p class="pg-ai-error">${escapeHtml(errorMessage)}</p>`
-    : "";
-
-  const form = `
-    <textarea id="pg-ai-instruction" class="pg-ai-input" rows="4"
-      placeholder="Example: Do my report for week 4 of November. Handled 40 support tickets. 2 banned-wallet faucet bugs still waiting on the team.">${escapeHtml(instructionText)}</textarea>
-    <div class="pg-ai-actions">
-      <button type="button" id="pg-ai-generate" class="pg-btn pg-btn-primary" ${busy ? "disabled" : ""}>
-        ${busy ? "Thinking…" : "✨ Generate draft"}
-      </button>
-      <span class="pg-ai-hint">Figures you did not type are flagged before anything is saved.</span>
-    </div>
-  `;
-
-  panel.innerHTML = header + error + form + (draft ? renderDraft(draft) : "");
-
-  renderTargetOptions();
-
-  const select = $("#pg-ai-target");
-  if (select) {
-    select.addEventListener("change", () => {
-      targetPageId = select.value;
-      const target = panel.querySelector(".pg-ai-target");
-      if (target) target.innerHTML = targetLabel();
-    });
-  }
-
-  const input = $("#pg-ai-instruction");
-  if (input) {
-    input.addEventListener("input", () => {
-      instructionText = input.value;
-    });
-  }
-  $("#pg-ai-generate")?.addEventListener("click", () => generate().catch(showError));
-  $("#pg-ai-apply")?.addEventListener("click", () => apply().catch(showError));
-  $("#pg-ai-discard")?.addEventListener("click", () => {
-    draft = null;
-    render();
-  });
+  if (turn.state === "cancelled") return `<p class="pg-ai-note">Cancelled.</p>`;
+  if (turn.state === "superseded") return `<p class="pg-ai-note">Superseded by a newer draft.</p>`;
+  return "";
 }
 
-function renderDraft(value) {
+function renderDraftPreview(value, turn) {
   if (Array.isArray(value.questions) && value.questions.length) {
     return `<div class="pg-ai-preview">
       <div class="pg-ai-questions"><strong>The assistant needs more detail:</strong>
@@ -190,37 +143,109 @@ function renderDraft(value) {
     ? `<p class="pg-ai-preview-meta">Shape copied from “${escapeHtml(value.referencePath)}” (read-only — its lines were not touched)</p>`
     : "";
 
+  const expiry = value.expiresAt
+    ? ` · draft expires ${escapeHtml(new Date(value.expiresAt).toLocaleTimeString())}`
+    : "";
+
   return `
     <div class="pg-ai-preview">
       <p class="pg-ai-preview-summary">${escapeHtml(value.summary || "")}</p>
-      <p class="pg-ai-preview-meta">${where} · draft expires ${escapeHtml(new Date(value.expiresAt).toLocaleTimeString())}</p>
+      <p class="pg-ai-preview-meta">${where}${expiry}</p>
       ${reference}
       ${warnings}
       ${body}
-      <div class="pg-ai-actions">
-        <button type="button" id="pg-ai-apply" class="pg-btn pg-btn-primary">Proceed — apply this draft</button>
-        <button type="button" id="pg-ai-discard" class="pg-btn">Cancel</button>
-      </div>
+      ${draftFooter(turn)}
     </div>
   `;
 }
 
-function showError(error) {
-  errorMessage = error instanceof Error ? error.message : String(error);
-  render();
+function renderTurn(turn) {
+  if (turn.kind === "user") {
+    return `<div class="pg-ai-turn pg-ai-turn-user"><p class="pg-ai-bubble">${escapeHtml(turn.text)}</p></div>`;
+  }
+  if (turn.kind === "error") {
+    return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-error">${escapeHtml(turn.message)}</p></div>`;
+  }
+  if (turn.kind === "note") {
+    return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-note">${turn.message}</p></div>`;
+  }
+  return `<div class="pg-ai-turn pg-ai-turn-ai">${renderDraftPreview(turn.draft, turn)}</div>`;
+}
+
+function renderTranscript() {
+  if (!transcriptEl) return;
+  if (!turns.length) {
+    transcriptEl.innerHTML = `<div class="pg-ai-empty">
+      <strong>Ask for a report</strong>
+      Say what it should contain. Nothing is written until you press Proceed.
+    </div>`;
+    return;
+  }
+  transcriptEl.innerHTML = turns.map(renderTurn).join("");
+  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+}
+
+function renderComposer() {
+  const button = $("#pg-ai-generate");
+  const disabled = busy || !status?.configured;
+  if (button) {
+    button.disabled = disabled;
+    button.textContent = busy ? "Thinking…" : "✨ Generate draft";
+  }
+  if (inputEl) inputEl.disabled = disabled;
+  if (selectEl) selectEl.disabled = busy;
+  const note = $("#pg-ai-target-note");
+  if (note) note.innerHTML = targetLabel();
+  const chip = $("#pg-ai-chip");
+  if (chip) chip.textContent = status?.model || "";
+}
+
+function pushTurn(turn) {
+  turn.id = turn.id || `turn-${++turnSeq}`;
+  turns.push(turn);
+  renderTranscript();
+  return turn;
+}
+
+function supersedePendingDrafts() {
+  for (const turn of turns) {
+    if (turn.state === "pending") turn.state = "superseded";
+  }
+}
+
+function openAssistant() {
+  if (!overlay || !status) return;
+  renderTargetOptions();
+  renderComposer();
+  lastFocus = document.activeElement;
+  overlay.hidden = false;
+  document.body.classList.add("pg-ai-open");
+  fab?.setAttribute("aria-expanded", "true");
+  // The back gesture on a phone should close the sheet, not leave the dashboard.
+  if (!history.state?.pgAiOpen) history.pushState({ pgAiOpen: true }, "");
+  window.setTimeout(() => inputEl?.focus(), 0);
+}
+
+function closeAssistant({ fromHistory = false } = {}) {
+  if (!overlay || overlay.hidden) return;
+  overlay.hidden = true;
+  document.body.classList.remove("pg-ai-open");
+  fab?.setAttribute("aria-expanded", "false");
+  if (lastFocus && typeof lastFocus.focus === "function") lastFocus.focus();
+  if (!fromHistory && history.state?.pgAiOpen) history.back();
 }
 
 async function generate() {
-  const instruction = instructionText.trim();
+  const instruction = (inputEl?.value || "").trim();
   if (!instruction) {
-    showError(new Error("Write what the report should say first."));
+    pushTurn({ kind: "error", message: "Write what the report should say first." });
     return;
   }
 
+  pushTurn({ kind: "user", text: instruction });
+  if (inputEl) inputEl.value = "";
   busy = true;
-  draft = null;
-  errorMessage = "";
-  render();
+  renderComposer();
   try {
     const page = currentPage();
     const data = await postJson(`${AI_API}&action=draft`, {
@@ -228,42 +253,103 @@ async function generate() {
       pageId: targetPageId || null,
       openPageId: page ? page.id : null
     });
-    draft = data.needsInput
-      ? { questions: data.questions || [], blocks: [], operations: [], warnings: [], mode: "replace", summary: "" }
-      : data.draft;
+    if (data.needsInput) {
+      pushTurn({ kind: "questions", draft: { questions: data.questions || [] } });
+    } else {
+      supersedePendingDrafts();
+      pushTurn({ kind: "draft", state: "pending", draft: data.draft });
+    }
+  } catch (error) {
+    pushTurn({ kind: "error", message: error instanceof Error ? error.message : String(error) });
   } finally {
     busy = false;
-    render();
+    renderComposer();
   }
 }
 
-async function apply() {
-  if (!draft?.id) return;
-  const data = await postJson(`${AI_API}&action=apply`, { draftId: draft.id });
-  draft = null;
-  instructionText = "";
-  await loadPages();
-  if (data.page?.id) await openPage(data.page.id);
-  render();
+async function applyDraft(turnId) {
+  const turn = turns.find((item) => item.id === turnId);
+  if (!turn?.draft?.id) return;
+  try {
+    const data = await postJson(`${AI_API}&action=apply`, { draftId: turn.draft.id });
+    turn.state = "applied";
+    turn.appliedTo = turn.draft.pagePath || turn.draft.pageTitle || data.page?.title || "";
+    if (inputEl) inputEl.value = "";
+    renderTranscript();
+    await loadPages();
+    if (data.page?.id) await openPage(data.page.id);
+    closeAssistant();
+  } catch (error) {
+    pushTurn({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+function cancelDraft(turnId) {
+  const turn = turns.find((item) => item.id === turnId);
+  if (!turn) return;
+  turn.state = "cancelled";
+  renderTranscript();
+}
+
+function wireEvents() {
+  fab?.addEventListener("click", () => openAssistant());
+  $("#pg-ai-close")?.addEventListener("click", () => closeAssistant());
+  overlay?.addEventListener("click", (event) => {
+    if (event.target === overlay) closeAssistant();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && overlay && !overlay.hidden) closeAssistant();
+  });
+  window.addEventListener("popstate", () => {
+    if (overlay && !overlay.hidden) closeAssistant({ fromHistory: true });
+  });
+
+  $("#pg-ai-generate")?.addEventListener("click", () => generate());
+  selectEl?.addEventListener("change", () => {
+    targetPageId = selectEl.value;
+    renderComposer();
+  });
+  inputEl?.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      generate();
+    }
+  });
+  transcriptEl?.addEventListener("click", (event) => {
+    const applyButton = event.target.closest("[data-ai-apply]");
+    if (applyButton) {
+      applyDraft(applyButton.dataset.aiApply);
+      return;
+    }
+    const cancelButton = event.target.closest("[data-ai-cancel]");
+    if (cancelButton) cancelDraft(cancelButton.dataset.aiCancel);
+  });
 }
 
 export async function initAiAssistant() {
-  panel = $("#pages-ai");
-  if (!panel) return;
+  overlay = $("#pages-ai");
+  fab = $("#pages-ai-toggle");
+  transcriptEl = $("#pg-ai-transcript");
+  inputEl = $("#pg-ai-instruction");
+  selectEl = $("#pg-ai-target");
+  if (!overlay || !fab) return;
 
   try {
     status = await fetchJson(`${AI_API}&action=status`);
   } catch (_error) {
-    panel.hidden = true;
     return;
   }
+  if (!status?.admin) return;
 
-  render();
-  // The page list and the open page both change without notifying this module,
-  // so the target picker is refreshed whenever the panel is used.
-  panel.addEventListener("focusin", () => {
-    const target = panel.querySelector(".pg-ai-target");
-    if (target) target.innerHTML = targetLabel();
-    if (!draft) renderTargetOptions();
-  });
+  fab.hidden = false;
+  wireEvents();
+  renderTargetOptions();
+  renderComposer();
+  if (!status.configured) {
+    pushTurn({
+      kind: "note",
+      message: "Not configured. Add <code>OPENAI_API_KEY</code> to the deployment environment to turn it on."
+    });
+  }
+  renderTranscript();
 }
