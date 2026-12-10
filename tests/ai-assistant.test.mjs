@@ -2159,5 +2159,65 @@ test("the house example is the ten-section report, not a summary of it", async (
   }
   assert.ok(REPORT_EXAMPLE.includes("**Metric Definitions**"));
   assert.ok(REPORT_EXAMPLE.length > 6000, "long enough to set the depth");
-  assert.match(buildAiSystemPrompt(), /General elaboration is allowed and expected/);
+  assert.match(buildAiSystemPrompt(), /general elaboration is allowed and expected/i);
+});
+
+
+test("a greeting is recognised, a real request is not", async () => {
+  const { isConversationalInstruction } = await import("../.test-build/src/lib/ai-assistant.js");
+  for (const text of ["good evening", "Good evening!", "hi", "hello", "salamat", "thanks po", "ok", "sige", "noted", "kamusta"]) {
+    assert.equal(isConversationalInstruction(text), true, `${text} is a greeting`);
+  }
+  for (const text of [
+    "good evening, gawa mo report ko week 1 of december",
+    "Please do my report week 4 of november. Handled 40 tickets.",
+    "anong nangyari sa november 2026?",
+    "ilagay mo ito sa week 1 ng december",
+    "update the metrics table",
+    "good evening, 2099 wallets verified"
+  ]) {
+    assert.equal(isConversationalInstruction(text), false, `${text} is a request`);
+  }
+});
+
+test("a greeting after a report writes nothing, even when the model sends a report", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const before = (await call(`${PAGES}&action=list`, { cookie })).json().pages.length;
+
+  // The model ignores rule 10 and answers a greeting with a full report.
+  nextModelReply = { ...REPORT_REPLY };
+
+  const answered = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "good evening" }
+  });
+
+  assert.equal(answered.statusCode, 200);
+  const body = answered.json();
+  assert.equal(body.needsInput, false);
+  assert.equal(body.draft, undefined, "no draft is stored");
+  assert.ok(body.reply, "the greeting still gets an answer");
+  assert.match(lastModelPrompt, /This turn is conversation only/);
+  assert.doesNotMatch(lastModelPrompt, /House example/, "a greeting is not shown a report to copy");
+
+  const after = (await call(`${PAGES}&action=list`, { cookie })).json().pages.length;
+  assert.equal(after, before, "no page is created");
+});
+
+test("the same words with a report request still write", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  nextModelReply = { ...REPORT_REPLY, mode: "create", targetPath: ["December 2026", "December Week 1: December 1–7"] };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "good evening, gawa mo report ko week 1 of december" }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.ok(drafted.json().draft, "a request with a greeting still produces a draft");
+  assert.doesNotMatch(lastModelPrompt, /This turn is conversation only/);
 });

@@ -205,7 +205,7 @@ export function buildAiSystemPrompt(): string {
     '20. If the instruction asks for a report but names no month and no week, and no page is open, do not guess and do not pick a page: put "Which month and week should this report go to?" in "questions" and return empty "blocks". When the moderator answers, write the report and set "targetPath" from the answer.',
     '21. Every link in the instruction must appear in the report as [text](url), in the section it belongs to: a support, dashboard or report link under section 1, a vault, contract or explorer link under section 4. Never drop a link, never shorten a url and never invent one.',
     '22. A reference report or the house example is the shape to match: the same sections, the same depth (a section that fills three sentences there does not drop to one here) and the same definitions for the same metrics. Their figures, names, dates and links are not yours — only what the instruction states goes into the new report.',
-    '23. General elaboration is allowed and expected where the instruction is thin: what a moderator does with a support ticket, what a vault or a ledger is for, what is still pending, why a figure matters. Write it in general terms. Never add a number, a name, a date, a link or an outcome the instruction does not state.',
+    '23. When the instruction asks for a report or a page and is thin, general elaboration is allowed and expected: what a moderator does with a support ticket, what a vault or a ledger is for, what is still pending, why a figure matters. Write it in general terms. Never add a number, a name, a date, a link or an outcome the instruction does not state. This rule never turns a greeting into a report: a "good evening" or a "thanks" is answered in "reply" and nothing is written.',
   ].join("\n");
 }
 
@@ -232,6 +232,29 @@ const WEEK_TITLE_PATTERN = /^\s*week\s*(\d{1,2})\b/i;
 export function weekNumberOf(title: string): number | null {
   const match = WEEK_TITLE_PATTERN.exec(title);
   return match ? Number(match[1]) : null;
+}
+
+/**
+ * A greeting, a thank you, an acknowledgement. These are answered in "reply"
+ * and must never produce content, whatever the model decides: a moderator who
+ * says "good evening" after a report does not want a second report.
+ *
+ * Deliberately narrow. Anything with a figure, a question mark, a report word or
+ * more than a few words is treated as a real request, so "good evening, gawa mo
+ * report ko week 1" still writes.
+ */
+const CONVERSATIONAL_PATTERN =
+  /^(?:good\s+(?:morning|afternoon|evening|night|day)|hi|hello|hey|yo|kamusta|kumusta|salamat|thanks|thank\s+you|ty|ok|okay|sige|noted|got\s+it|nice|great|cool|ayos|oo|opo|yes|no|hindi)(?:\s+(?:po|maam|ma'?am|sir|boss|kuya|ate|idol))?[\s!.,]*$/i;
+
+export function isConversationalInstruction(instruction: string): boolean {
+  const text = instruction.trim();
+  if (!text || text.length > 40) return false;
+  if (/\d/.test(text)) return false;
+  if (/[?]/.test(text)) return false;
+  if (/\b(?:report|page|pahina|summary|buod|draft|ilagay|gawa|gumawa|write|create|add|edit|update)\b/i.test(text)) {
+    return false;
+  }
+  return CONVERSATIONAL_PATTERN.test(text);
 }
 
 /**
@@ -539,6 +562,8 @@ export function buildAiUserPrompt(input: {
   referencePath?: string | null;
   /** The house example, when there is no earlier report page to copy. */
   exampleReport?: string | null;
+  /** A greeting or a thank you: answer in "reply", write nothing. */
+  conversationOnly?: boolean;
   pageOutline?: string | null;
   subpageText?: string | null;
   history?: AiChatMessage[];
@@ -560,6 +585,10 @@ export function buildAiUserPrompt(input: {
   const referenceOutline = input.referencePage ? pageBlockOutline(input.referencePage) : "";
   const reference = referenceOutline
     ? `Reference report (read-only — match its depth and section detail, never its figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
+    : "";
+
+  const conversation = input.conversationOnly
+    ? 'This turn is conversation only — a greeting, thanks or a comment, not a request for content. Answer in "reply" in one or two sentences. Leave "blocks" and "operations" empty.'
     : "";
 
   const example = input.exampleReport
@@ -587,6 +616,8 @@ export function buildAiUserPrompt(input: {
       : 'No page is open, so you cannot patch. Use "replace" or "append" on one of the listed pages, or "create".';
 
   return [
+    conversation,
+    "",
     "Pages you can write to:",
     candidates,
     "",
@@ -1005,6 +1036,7 @@ export async function requestAiDraft(input: {
   referencePage?: Page | null;
   referencePath?: string | null;
   exampleReport?: string | null;
+  conversationOnly?: boolean;
   pageOutline?: string | null;
   subpageText?: string | null;
   history?: AiChatMessage[];
