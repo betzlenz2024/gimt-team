@@ -913,12 +913,16 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         .join("\n")
       : blocksPlainText(payload.blocks, AI_REPORT_TEXT_LIMIT);
 
-    await recordAiReport(db, {
+    // Bookkeeping: the draft is already stored and can be applied, so a failure
+    // to log it must not throw the report away.
+    await recordAiReportSafely(db, {
       memberId: session.memberId,
       instruction,
       report: reportText,
       summary: payload.summary || payload.title || null,
-      pageId: target.pageId,
+      // A created page has no id until it exists, so the log takes it from the
+      // write that just happened.
+      pageId: target.pageId ?? (applied?.body.page as { id?: string } | undefined)?.id ?? null,
       draftId: row.id
     });
 
@@ -973,6 +977,22 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
   }
 
   sendJson(response, 400, { ok: false, error: `Unknown AI action: ${action}` });
+}
+
+/**
+ * Log the exchange, but never at the cost of the report: the draft is already
+ * stored and applicable, and a log write can fail for reasons that have nothing
+ * to do with the report.
+ */
+async function recordAiReportSafely(
+  db: SupabaseRestClient,
+  input: Parameters<typeof recordAiReport>[1]
+): Promise<void> {
+  try {
+    await recordAiReport(db, input);
+  } catch (error) {
+    console.error("ai report log failed", error);
+  }
 }
 
 /**

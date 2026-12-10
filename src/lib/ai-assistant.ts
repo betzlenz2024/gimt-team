@@ -715,7 +715,22 @@ const HEX_ADDRESS_PATTERN = /0x[0-9a-fA-F]{16,}/g;
  * november" and "2026-11-23" used to be demanded back from the draft as if the
  * moderator had given a metric.
  */
-const NON_FIGURE_PATTERN = /\bweek\s*\d+\b|\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b(?:19|20)\d{2}\b|\b\d{1,2}:\d{2}\b/gi;
+const LIST_MARKER_PATTERN = /(^|\n)\s*\d{1,2}[.)](?=\s)/g;
+const MONTH_NAME = "january|february|march|april|may|june|july|august|september|october|november|december"
+  + "|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec";
+const NON_FIGURE_PATTERN = new RegExp(
+  [
+    String.raw`\bweek\s*\d+\b`,
+    String.raw`\b\d{4}-\d{1,2}-\d{1,2}\b`,
+    String.raw`\b\d{1,2}\/\d{1,2}\/\d{2,4}\b`,
+    String.raw`\b(?:19|20)\d{2}\b`,
+    String.raw`\b\d{1,2}:\d{2}\b`,
+    // "November 24–30", "november 15 to 21", "24–30 November".
+    String.raw`\b(?:${MONTH_NAME})\s+\d{1,2}(?:\s*(?:–|-|to)\s*\d{1,2})?\b`,
+    String.raw`\b\d{1,2}(?:\s*(?:–|-)\s*\d{1,2})?\s+(?:${MONTH_NAME})\b`
+  ].join("|"),
+  "gi"
+);
 
 const NUMBER_WORDS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
@@ -739,7 +754,11 @@ function normaliseNumber(value: string): string {
  * of unrelated numbers.
  */
 export function collectNumbers(text: string): Set<string> {
-  const withoutAddresses = text.replace(HEX_ADDRESS_PATTERN, " ").replace(NON_FIGURE_PATTERN, " ");
+  const withoutAddresses = text
+    .replace(HEX_ADDRESS_PATTERN, " ")
+    // "1. Moderation & Community Health" is a list marker, not a figure.
+    .replace(LIST_MARKER_PATTERN, "$1 ")
+    .replace(NON_FIGURE_PATTERN, " ");
   const found = new Set<string>();
   for (const match of withoutAddresses.match(NUMBER_PATTERN) ?? []) found.add(normaliseNumber(match));
   return found;
