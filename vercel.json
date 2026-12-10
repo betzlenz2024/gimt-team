@@ -16,5 +16,10 @@
       "path": "/api/cron/daily-report?spam=monthly",
       "schedule": "5 0 1 * *"
     }
-  ]
+  ],
+  "functions": {
+    "api/**/*.ts": {
+      "maxDuration": 60
+    }
+  }
 }

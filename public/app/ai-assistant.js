@@ -21,6 +21,11 @@ let inputEl = null;
 let selectEl = null;
 let status = null;
 let busy = false;
+/**
+ * Writing a report takes far longer than a page read: the model streams a few
+ * thousand tokens. The default 20s request timeout aborted it mid-generation.
+ */
+const AI_REQUEST_TIMEOUT_MS = 120000;
 let targetPageId = "";
 let lastFocus = null;
 let turnSeq = 0;
@@ -267,7 +272,7 @@ function renderComposer() {
   const disabled = busy || !status?.configured;
   if (button) {
     button.disabled = disabled;
-    button.textContent = busy ? "Thinking…" : "Send";
+    button.textContent = busy ? "Writing…" : "Send";
   }
   if (inputEl) inputEl.disabled = disabled;
   if (selectEl) selectEl.disabled = busy;
@@ -336,7 +341,7 @@ async function generate() {
       pageId: targetPageId || null,
       openPageId: page ? page.id : null,
       history
-    });
+    }, { timeoutMs: AI_REQUEST_TIMEOUT_MS });
     if (data.reply) pushTurn({ kind: "reply", text: data.reply });
     if (data.needsInput) {
       pushTurn({ kind: "questions", draft: { questions: data.questions || [] } });
@@ -370,7 +375,9 @@ async function applyDraft(turnId) {
   const turn = turns.find((item) => item.id === turnId);
   if (!turn?.draft?.id) return;
   try {
-    const data = await postJson(`${AI_API}&action=apply`, { draftId: turn.draft.id });
+    const data = await postJson(`${AI_API}&action=apply`, { draftId: turn.draft.id }, {
+      timeoutMs: AI_REQUEST_TIMEOUT_MS
+    });
     turn.state = "applied";
     turn.appliedTo = turn.draft.pagePath || turn.draft.pageTitle || data.page?.title || "";
     if (inputEl) {

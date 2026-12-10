@@ -23,6 +23,8 @@ let idSeq = 0;
 let nextModelReply = null;
 let modelReplies = [];
 let finishReasonOverride = null;
+/** How long the stubbed model takes to answer, in milliseconds. */
+let modelDelayMs = 0;
 let modelCalls = 0;
 let lastModelPrompt = "";
 let lastModelBody = null;
@@ -72,6 +74,18 @@ globalThis.fetch = async (input, init = {}) => {
 
   if (url.host === "api.openai.com") {
     modelCalls += 1;
+    if (modelDelayMs > 0) {
+      // Real fetch rejects with AbortError when the caller's signal fires.
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, modelDelayMs);
+        init.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          const error = new Error("The operation was aborted");
+          error.name = "AbortError";
+          reject(error);
+        });
+      });
+    }
     const body = JSON.parse(init.body);
     lastModelPrompt = body.messages?.[1]?.content ?? "";
     lastSystemPrompt = body.messages?.[0]?.content ?? "";
@@ -192,6 +206,7 @@ const reset = () => {
   nextModelReply = null;
   modelReplies = [];
   finishReasonOverride = null;
+  modelDelayMs = 0;
   lastModelPrompt = "";
   lastModelBody = null;
   lastSystemPrompt = "";
@@ -1947,4 +1962,27 @@ test("section numbers and dates are not counted as figures", async () => {
   assert.equal(drafted.statusCode, 200);
   assert.deepEqual(drafted.json().draft.warnings, [], "only real figures are checked");
   assert.equal(drafted.json().applied, true, "so it saves without a click");
+});
+
+
+test("a generation that runs too long fails with a clear message, not a hang", async () => {
+  reset();
+  const cookie = await sessionCookie("omar", "Omar");
+  nextModelReply = REPORT_REPLY;
+  modelDelayMs = 300;
+  process.env.AI_REQUEST_TIMEOUT_MS = "40";
+  try {
+    const drafted = await call(`${AI}&action=draft`, {
+      method: "POST",
+      cookie,
+      body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets." }
+    });
+    assert.equal(drafted.statusCode, 502);
+    assert.match(drafted.json().error, /took longer than 0s and was stopped|took longer than \d+s and was stopped/);
+    assert.equal((store.ai_drafts || []).length, 0, "nothing half-written is stored");
+    assert.equal((store.pages || []).length, 0);
+  } finally {
+    delete process.env.AI_REQUEST_TIMEOUT_MS;
+    modelDelayMs = 0;
+  }
 });

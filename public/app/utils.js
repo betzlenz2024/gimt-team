@@ -182,14 +182,14 @@ const REQUEST_TIMEOUT_MS = 20000;
  * UI on its "Loading…" placeholder forever. Abort it after a bounded wait so the
  * caller can show an error and offer a retry.
  */
-async function fetchWithTimeout(url, init = {}) {
+async function fetchWithTimeout(url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (error) {
     if (error?.name === "AbortError") {
-      throw new Error(`Request timed out after ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s`);
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
     }
     throw error;
   } finally {
@@ -214,13 +214,13 @@ export async function fetchJson(path) {
   return body;
 }
 
-export async function postJson(path, payload) {
+export async function postJson(path, payload, options = {}) {
   const r = await fetchWithTimeout(path, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     credentials: "same-origin",
     body: JSON.stringify(payload ?? {})
-  });
+  }, options.timeoutMs);
   let body = null;
   try {
     body = await r.json();
