@@ -500,6 +500,26 @@ Week numbers, dates and clock times are not treated as report figures, so
 Neither are the section numbers of the template ("1. Moderation & Community
 Health") or written dates ("November 24–30", "november 15 to 21").
 
+### What the assistant reads before writing
+
+A weekly report is written with the report before it in front of it: the week
+before under the same month, or the last week of the month before when this is
+week 1. That page is a **shape**, not a source — the sections, how deep each one
+goes and the wording of the metric definitions come from it, while every figure
+still has to come from the instruction. A copied number is caught by the
+unverified-figure check and blocks the automatic save.
+
+Three rules keep the result from coming out thin:
+
+| Rule | What it prevents |
+|---|---|
+| Every link in the instruction appears as `[text](url)` in its section | The support, vault and contract links silently dropped |
+| Section 5 holds the metrics table and a "Metric Definitions" list | Numbers scattered into sections 1–4 |
+| Sections 1–4 are prose about the work done | A one-sentence section standing in for a paragraph |
+
+A page the moderator opened and named explicitly still wins over the previous
+report: that choice is deliberate.
+
 ### How long a report takes
 
 Writing a report is a slow request — the model emits a few thousand tokens —

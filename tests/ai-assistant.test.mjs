@@ -854,7 +854,7 @@ test("the page you are looking at is offered as a read-only shape for the page y
 
   const draft = drafted.json().draft;
   assert.equal(modelCalls, 2);
-  assert.match(lastModelPrompt, /Reference page \(read-only/, "the open page is labelled read-only");
+  assert.match(lastModelPrompt, /Reference report \(read-only/, "the open page is labelled read-only");
   assert.match(lastModelPrompt, /Handled 40 support tickets\./, "its lines are visible to the model");
   assert.equal(draft.pageId, week1, "the draft still lands on the page that was named");
   assert.equal(draft.referencePath, "Week 4", "the preview says where the shape came from");
@@ -874,7 +874,7 @@ test("no reference is added when the page you are looking at is the one being wr
   });
 
   assert.equal(modelCalls, 1);
-  assert.doesNotMatch(lastModelPrompt, /Reference page/);
+  assert.doesNotMatch(lastModelPrompt, /Reference report/);
   assert.equal(drafted.json().draft.referencePath, null);
 });
 
@@ -905,7 +905,7 @@ test("a patch cannot touch a line that only exists on the reference page", async
     body: { instruction: "Palitan mo ang linya.", openPageId: week4 }
   });
 
-  assert.match(lastModelPrompt, /Reference page \(read-only/, "the id was there to be copied");
+  assert.match(lastModelPrompt, /Reference report \(read-only/, "the id was there to be copied");
   assert.equal(drafted.statusCode, 400, "an edit that only matches the reference is refused");
   assert.match(drafted.json().error, /did not match any line/);
   assert.equal(store.pages.find((page) => page.id === week4).content[0].text, "Last week's line.");
@@ -932,7 +932,7 @@ test("an open page owned by someone else is never used as a reference", async ()
   assert.equal(drafted.statusCode, 200);
   assert.equal(modelPrompts.length, 2, "both passes ran, so both prompts are inspected");
   assert.ok(modelPrompts.every((prompt) => !prompt.includes("918273")), "another member's content never reaches the model");
-  assert.doesNotMatch(lastModelPrompt, /Reference page/);
+  assert.doesNotMatch(lastModelPrompt, /Reference report/);
   assert.equal(drafted.json().draft.referencePath, null);
 });
 
@@ -952,7 +952,7 @@ test("picking a page in the panel keeps the open page as the reference", async (
 
   const draft = drafted.json().draft;
   assert.equal(modelCalls, 1, "the page picked in the panel is already in front of the model");
-  assert.match(lastModelPrompt, /Reference page \(read-only/);
+  assert.match(lastModelPrompt, /Reference report \(read-only/);
   assert.match(lastModelPrompt, /Handled 40 support tickets\./);
   assert.equal(draft.pageId, week1);
   assert.equal(draft.referencePath, "Week 4", "the preview names the page the shape came from");
@@ -1985,4 +1985,109 @@ test("a generation that runs too long fails with a clear message, not a hang", a
     delete process.env.AI_REQUEST_TIMEOUT_MS;
     modelDelayMs = 0;
   }
+});
+
+
+// ------------------------------------------------- the previous report --
+
+const {
+  parseReportPeriod,
+  findPreviousReportPageId,
+  weekNumberOf
+} = await import("../.test-build/src/lib/ai-assistant.js");
+
+test("the month and week are read from the instruction, without the model", () => {
+  assert.deepEqual(parseReportPeriod("Please do my report week 4 of November"), {
+    weekNumber: 4,
+    monthName: "november"
+  });
+  assert.deepEqual(parseReportPeriod("gawa mo report ko week 1 ng december"), {
+    weekNumber: 1,
+    monthName: "december"
+  });
+  assert.deepEqual(parseReportPeriod("Gawa ka ng report."), { weekNumber: null, monthName: null });
+  assert.equal(weekNumberOf("Week 4: November 24–30"), 4);
+  assert.equal(weekNumberOf("November 2026"), null);
+});
+
+test("the previous report is the week before, or the last week of the month before", () => {
+  const pages = [
+    { id: "oct", parentId: null, title: "October 2026" },
+    { id: "oct-w4", parentId: "oct", title: "Week 4: October 26–31" },
+    { id: "nov", parentId: null, title: "November 2026" },
+    { id: "nov-w1", parentId: "nov", title: "Week 1: November 1–7" },
+    { id: "nov-w2", parentId: "nov", title: "Week 2: November 8–14" },
+    { id: "nov-w3", parentId: "nov", title: "Week 3: November 15–21" },
+    { id: "nov-w4", parentId: "nov", title: "Week 4: November 24–30" }
+  ];
+  const blocks = new Map([
+    ["oct-w4", 12], ["nov-w1", 20], ["nov-w2", 18], ["nov-w3", 22]
+  ]);
+
+  assert.equal(
+    findPreviousReportPageId(pages, blocks, { weekNumber: 4, monthName: "november" }),
+    "nov-w3",
+    "week 4 copies week 3"
+  );
+  assert.equal(
+    findPreviousReportPageId(pages, blocks, { weekNumber: 1, monthName: "november" }),
+    "oct-w4",
+    "the first week of a month copies the last week of the month before"
+  );
+  assert.equal(
+    findPreviousReportPageId(pages, blocks, { weekNumber: 3, monthName: "november" }),
+    "nov-w2",
+    "an empty week between two reports is skipped"
+  );
+  assert.equal(
+    findPreviousReportPageId(pages, blocks, { weekNumber: 4, monthName: "november" }, ["nov-w3"]),
+    "nov-w2",
+    "the page being written is never its own reference"
+  );
+  assert.equal(
+    findPreviousReportPageId(pages, new Map(), { weekNumber: 4, monthName: "november" }),
+    null,
+    "a blank page is not a shape to copy"
+  );
+});
+
+test("last week's report is put in front of the model, and is not copied", async () => {
+  reset();
+  const cookie = await sessionCookie("nena", "Nena");
+  const november = await createPage(cookie, "November 2026", []);
+  await createPage(cookie, "Week 3: November 15–21", [
+    { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+    { type: "heading", level: 3, text: "5. Metrics, Figures & Evidence" },
+    { type: "paragraph", text: "Total confirmed G$ claims: 6,710, carried from the ledger." }
+  ], november);
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPath: ["November 2026", "Week 4: November 24–30"],
+    title: "Week 4: November 24–30"
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 4 of november. Handled 40 support ticket conversations." }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.match(lastModelPrompt, /Reference report \(read-only — match its depth/);
+  assert.match(lastModelPrompt, /Week 3: November 15–21/, "the previous report is named");
+  assert.match(lastModelPrompt, /carried from the ledger/, "and its text is shown");
+  assert.equal(drafted.json().draft.referencePath, "November 2026 / Week 3: November 15–21");
+
+  // Rule 22: the figures of the reference are not the figures of the new report.
+  assert.match(lastSystemPrompt, /Its figures and facts are not yours/);
+});
+
+test("every link in the instruction is required in the report", async () => {
+  const { buildAiSystemPrompt } = await import("../.test-build/src/lib/ai-assistant.js");
+  const rules = buildAiSystemPrompt();
+  assert.match(rules, /Every link in the instruction must appear in the report as \[text\]\(url\)/);
+  assert.match(rules, /Figures belong in section 5 only/);
+  assert.match(rules, /otherwise the same wording as the reference report/);
 });
