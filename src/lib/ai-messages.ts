@@ -12,7 +12,7 @@ export const AI_HISTORY_LIMIT = 100;
 export const AI_HISTORY_KEEP = 200;
 
 /** A report longer than this is logged truncated; the page keeps the full text. */
-export const AI_REPORT_TEXT_LIMIT = 8000;
+export const AI_REPORT_TEXT_LIMIT = 60000;
 
 export type StoredAiMessage = {
   id: string;

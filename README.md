@@ -459,6 +459,39 @@ Set `OPENAI_API_KEY` to turn it on (`AI_MODEL` defaults to `gpt-4o-mini`, and
 `AI_BASE_URL` overrides the endpoint for a compatible provider). Without a key
 the endpoint answers `503` and the sheet says it is not configured.
 
+### Weekly reports
+
+A weekly report follows one fixed template: a level-1 title, a level-2 period
+line taken from the page being written into, then the ten numbered sections
+(Moderation & Community Health, User Support & Onboarding, Recurring Issues,
+Community & Ecosystem Support, Metrics, Key Outcomes, Next Week Focus Areas,
+Challenges, Additional Notes, Overall Contribution). The period comes from the
+page, so a report written into "Week 1: December 1–7" is never titled November.
+
+Body text is Markdown — bullets, bold labels, links — because the published page
+renders it. Headings stay heading blocks so the outline and the tree still work.
+
+"ilagay mo ito sa week 1 ng december" moves the report the assistant just wrote:
+the draft goes back to the model in full (up to 60,000 characters) and it is
+sent again as blocks for the named page. The move still needs **Proceed** —
+nothing is written to a page without the preview.
+
+### Limits
+
+| What | Limit |
+|---|---|
+| Instruction | 6,000 characters |
+| Reply text | 2,000 characters |
+| Report (one response) | `max_tokens: 16384` — about 60,000 characters |
+| Page text read back per block | 1,200 characters |
+| Page text read back in total | 24,000 characters |
+| One block | 20,000 characters |
+| Replayed conversation | 60,000 per message, 90,000 in total |
+| Logged report | 60,000 characters |
+
+A reply that hits the output ceiling is rejected as cut off rather than saved
+half-written.
+
 ### Monthly summaries
 
 Ask for a monthly summary ("gumawa ka ng monthly summary ng December") and the
