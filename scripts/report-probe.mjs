@@ -1,0 +1,78 @@
+// Three real generations, to measure what the prompt actually produces.
+// Runs from the built sources (npm run build:test) with OPENAI_API_KEY set.
+import fs from "node:fs";
+
+const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+const { REPORT_EXAMPLE } = await import("../.test-build/src/lib/report-example.js");
+
+if (!process.env.OPENAI_API_KEY) {
+  console.error("OPENAI_API_KEY is not set.");
+  process.exit(1);
+}
+
+const blocksOf = (text) => {
+  const blocks = [];
+  let table = null;
+  let id = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (!line.trim()) { table = null; continue; }
+    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (heading) {
+      table = null;
+      blocks.push({ id: `b${++id}`, type: "heading", level: heading[1].length, text: heading[2] });
+      continue;
+    }
+    if (line.startsWith("|")) {
+      if (line.includes("---")) continue;
+      const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+      if (!table) {
+        table = { id: `b${++id}`, type: "table", table: { header: true, rows: [] } };
+        blocks.push(table);
+      }
+      table.table.rows.push(cells);
+      continue;
+    }
+    table = null;
+    blocks.push({ id: `b${++id}`, type: "paragraph", text: line });
+  }
+  return blocks;
+};
+
+const NOVEMBER = fs.readFileSync(new URL("./report-example.md", import.meta.url), "utf8");
+const referencePage = { id: "nov", title: "November 2026", content: blocksOf(NOVEMBER) };
+
+const INSTRUCTION = [
+  "Please do my report week 4 of november, dont forget the next week focus, and this week focusd was mentioned last week",
+  "total wallets verified: 2099",
+  "new wallets verified: 45",
+  "complete sign ups: 306",
+  "total claims: 6710",
+  "kwentofi verified claimers: 7",
+  "overall kwentofi claimers: 678",
+  "support ticket conversation: 40",
+  "bugs reported: 2 banned wallet faucet contract",
+  "Support Ticket Reference: https://gimtteam.vercel.app/?member=betz&from=2026-11-23&to=2026-11-30",
+  "Updated Treasury Activity Reference: https://kwentofi.live/community-vault/withdrawals?start_date=2026-11-15&end_date=2026-11-21",
+  "Community Cards Smart Contract: https://celoscan.io/address/0x4C0D1F17E83776Aa696848B870444e54Ec3A2203"
+].join("\n");
+
+const measure = (label, payload) => {
+  const text = payload.blocks
+    .map((block) => (block.type === "table" ? block.table.rows.map((row) => row.join(" | ")).join("\n") : block.text ?? ""))
+    .join("\n");
+  const sections = payload.blocks.filter((block) => block.type === "heading" && block.level === 3).length;
+  const links = (text.match(/https?:\/\/\S+/g) ?? []).length;
+  console.log(`\n### ${label}`);
+  console.log(`chars=${text.length} sections=${sections} links=${links} tables=${payload.blocks.filter((b) => b.type === "table").length} definitions=${/Metric Definitions/i.test(text)}`);
+  console.log(`reply: ${(payload.reply ?? "").slice(0, 160)}`);
+  console.log("-----8<-----");
+  console.log(text.slice(0, 6000));
+  console.log("----->8-----");
+  return text;
+};
+
+const base = { instruction: INSTRUCTION, page: null, candidates: [], openPageId: null, history: [] };
+measure("A instruction only", await requestAiDraft({ ...base }));
+measure("B instruction + house example", await requestAiDraft({ ...base, exampleReport: REPORT_EXAMPLE }));
+measure("C instruction + previous report", await requestAiDraft({ ...base, referencePage, referencePath: "November 2026" }));
