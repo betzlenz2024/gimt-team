@@ -153,7 +153,8 @@ export function buildAiSystemPrompt(): string {
     '9. A "Reference page" is there for shape only: never put its block ids in an operation, and never copy its figures or facts unless the instruction repeats them.',
     '10. Always fill "reply" with one to three plain sentences, even when you also write content. A greeting, a question about the page, or a request to explain something is answered in "reply" only: leave "blocks" and "operations" empty, and leave "questions" empty too.',
     '11. Use "questions" only when the moderator asked you to write and a figure or fact you need is missing — never to make conversation.',
-    '12. The team tree lists every page with its content: "empty" means nothing has been written in it yet. When asked which months or weeks still have no report, read that list and name them; never ask the moderator to list pages you were given.'
+    '12. A page has a report when it, or any page under it, has blocks. A month marked "no text of its own" whose weeks carry blocks HAS a report — never call it missing. Only pages marked "empty" or "nothing written anywhere" are missing. When asked which months or weeks still have no report, read the tree, name the exact pages, and quote the counts you used, e.g. "August 2026: 12 blocks across 4 weeks". Never ask the moderator to list pages you were given.',
+    '13. If the moderator says you were wrong, re-read the tree and correct yourself in "reply" with what it actually shows. A correction is never answered with "questions".'
   ].join("\n");
 }
 
@@ -192,6 +193,46 @@ export function countContentBlocks(blocks: PageBlock[]): number {
   return count;
 }
 
+/**
+ * Rows under `rootId` first, then the rest, so a list cut at `limit` keeps the
+ * part of the tree the member is actually looking at.
+ */
+export function prioritiseOutlineRows<T extends { id: string; parent_id: string | null }>(
+  rows: T[],
+  rootId: string | null,
+  limit: number
+): T[] {
+  const ids = new Set(rows.map((row) => row.id));
+  if (!rootId || !ids.has(rootId)) return rows.slice(0, limit);
+
+  const childrenOf = new Map<string, T[]>();
+  for (const row of rows) {
+    if (!row.parent_id || !ids.has(row.parent_id)) continue;
+    const list = childrenOf.get(row.parent_id) ?? [];
+    list.push(row);
+    childrenOf.set(row.parent_id, list);
+  }
+
+  const ordered: T[] = [];
+  const seen = new Set<string>();
+  const walk = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const row = rows.find((candidate) => candidate.id === id);
+    if (row) ordered.push(row);
+    for (const child of childrenOf.get(id) ?? []) walk(child.id);
+  };
+  walk(rootId);
+  for (const row of rows) {
+    if (ordered.length >= limit) break;
+    if (!seen.has(row.id)) {
+      seen.add(row.id);
+      ordered.push(row);
+    }
+  }
+  return ordered.slice(0, limit);
+}
+
 /** The tree as indented lines: title, whether it is empty, and who owns it. */
 export function pageOutlineText(pages: AiOutlinePage[], maxLines = AI_OUTLINE_MAX_LINES): string {
   if (pages.length === 0) return "";
@@ -204,6 +245,21 @@ export function pageOutlineText(pages: AiOutlinePage[], maxLines = AI_OUTLINE_MA
     childrenOf.set(parent, list);
   }
 
+  // Blocks anywhere under a page. A month whose four weeks are written has a
+  // report, even though the month page itself holds nothing but links — the
+  // model needs that number, or it reads "no text of its own" as "no report".
+  const totals = new Map<string, number>();
+  const totalBlocks = (id: string, guard = new Set<string>()): number => {
+    const known = totals.get(id);
+    if (known !== undefined) return known;
+    if (guard.has(id)) return 0;
+    guard.add(id);
+    let total = pages.find((page) => page.id === id)?.blockCount ?? 0;
+    for (const child of childrenOf.get(id) ?? []) total += totalBlocks(child.id, guard);
+    totals.set(id, total);
+    return total;
+  };
+
   const lines: string[] = [];
   const seen = new Set<string>();
   const walk = (parent: string | null, depth: number) => {
@@ -211,15 +267,19 @@ export function pageOutlineText(pages: AiOutlinePage[], maxLines = AI_OUTLINE_MA
       if (seen.has(page.id)) continue;
       seen.add(page.id);
       const subpages = (childrenOf.get(page.id) ?? []).length;
+      const total = totalBlocks(page.id);
       const notes: string[] = [];
       if (page.blockCount > 0) {
         notes.push(`${page.blockCount} block${page.blockCount === 1 ? "" : "s"}`);
       } else {
-        // A month that only holds week pages is not "empty": it has no text of
-        // its own, and saying so stops the model from reporting it as missing.
         notes.push(subpages > 0 ? "no text of its own" : "empty");
       }
       if (subpages > 0) notes.push(`${subpages} subpage${subpages === 1 ? "" : "s"}`);
+      if (total > page.blockCount) {
+        notes.push(`${total} blocks including subpages`);
+      } else if (total === 0 && subpages > 0) {
+        notes.push("nothing written anywhere");
+      }
       if (page.open) notes.push("open now");
       if (page.ownerName) notes.push(`created by ${page.ownerName}`);
       lines.push(`${"  ".repeat(depth)}- ${page.title || "Untitled"} [${notes.join(", ")}]`);
@@ -302,7 +362,7 @@ export function buildAiUserPrompt(input: {
 
   const tree = input.pageOutline
     ? [
-        'The whole team tree (indent = subpage. "empty" = nothing on the page at all; "no text of its own" = it only holds subpages):',
+        'The whole team tree (indent = subpage). "empty" = nothing on the page and nothing under it. "no text of its own" = the page holds only subpages: read the subpages below it. "N blocks including subpages" is the real amount written under that page. "nothing written anywhere" = the page and everything under it is blank:',
         input.pageOutline
       ].join("\n")
     : "";
