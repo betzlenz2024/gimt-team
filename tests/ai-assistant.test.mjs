@@ -2501,3 +2501,21 @@ test("the monthly checklist asks for the week titles as they are written", async
   assert.match(monthly, /headed with the week title exactly as the subpage text writes it, dates included/);
   assert.match(monthly, /at least three/);
 });
+
+
+test("a copy request is told to copy, not to write a new report", async () => {
+  const { buildAiUserPrompt, wantsCopy } = await import("../.test-build/src/lib/ai-assistant.js");
+  assert.equal(wantsCopy("kopyahin mo yung report ko sa week 1 na nasa month of november"), true);
+  assert.equal(wantsCopy("copy the week 2 report"), true);
+  assert.equal(wantsCopy("gawa mo report ko week 4 of november"), false);
+  assert.equal(wantsCopy("gawa mo monthly summary ng november"), false);
+
+  const prompt = buildAiUserPrompt({
+    instruction: "kopyahin mo yung report ko sa week 1 na nasa month of november",
+    page: null,
+    candidates: [],
+    openPageId: null
+  });
+  assert.match(prompt, /this is a copy: the reference page's headings/);
+  assert.doesNotMatch(prompt, /ten numbered level-3 sections/);
+});
