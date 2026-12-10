@@ -198,6 +198,21 @@ export async function listPageShareLinks(
   ));
 }
 
+/**
+ * Content for a known set of pages, for callers that need to know whether a
+ * page has anything written in it. The caller bounds the list.
+ */
+export async function listPageContents(
+  db: SupabaseRestClient,
+  ids: ReadonlyArray<string>
+): Promise<{ id: string; content: PageBlock[] }[]> {
+  if (ids.length === 0) return [];
+  return db.select<{ id: string; content: PageBlock[] }>("pages", params(
+    ["select", "id,content"],
+    inList("id", ids)
+  ));
+}
+
 export async function getPageById(db: SupabaseRestClient, id: string): Promise<Page | null> {
   const rows = await db.select<Page>("pages", params(eq("id", id)));
   return rows[0] ?? null;

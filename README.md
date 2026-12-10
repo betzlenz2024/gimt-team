@@ -402,6 +402,11 @@ It is a conversation, not a one-shot command. Every message is answered in
 that proposes page content returns a draft, which is still written only after
 **Proceed**.
 
+It is also given the whole page tree — every title, how many blocks each page
+holds, and which pages are empty — so *"which months still have no report?"* is
+answered from the tree instead of coming back as a question. A month that holds
+only week pages is marked "no text of its own", not "empty".
+
 It can also edit what is already on a page. If the instruction changes specific
 lines, the draft is a **patch**: a list of `update`, `delete` and `insert_after`
 operations against block ids from the page it was shown, previewed as

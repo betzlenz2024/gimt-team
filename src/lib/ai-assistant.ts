@@ -152,8 +152,84 @@ export function buildAiSystemPrompt(): string {
     '8. For "patch", never use an id that is not in the outline, and never send an empty "text" — use "delete" instead.',
     '9. A "Reference page" is there for shape only: never put its block ids in an operation, and never copy its figures or facts unless the instruction repeats them.',
     '10. Always fill "reply" with one to three plain sentences, even when you also write content. A greeting, a question about the page, or a request to explain something is answered in "reply" only: leave "blocks" and "operations" empty, and leave "questions" empty too.',
-    '11. Use "questions" only when the moderator asked you to write and a figure or fact you need is missing — never to make conversation.'
+    '11. Use "questions" only when the moderator asked you to write and a figure or fact you need is missing — never to make conversation.',
+    '12. The team tree lists every page with its content: "empty" means nothing has been written in it yet. When asked which months or weeks still have no report, read that list and name them; never ask the moderator to list pages you were given.'
   ].join("\n");
+}
+
+/**
+ * One line of the team's page tree, so the model can answer "which months have
+ * no report yet" without asking the moderator to list them.
+ */
+export interface AiOutlinePage {
+  id: string;
+  parentId: string | null;
+  title: string;
+  blockCount: number;
+  ownerName?: string | null;
+  open?: boolean;
+}
+
+export const AI_OUTLINE_MAX_LINES = 120;
+
+/**
+ * Blocks that put something on the page. A subpage block is only a link, so a
+ * month page holding nothing but links to its weeks still counts as empty.
+ */
+export function countContentBlocks(blocks: PageBlock[]): number {
+  let count = 0;
+  for (const block of blocks ?? []) {
+    if (block.type === "table") {
+      const rows = block.table?.rows ?? [];
+      if (rows.some((row) => row.some((cell) => String(cell).trim()))) count += 1;
+    } else if (block.type === "image") {
+      if (block.image?.url || block.text?.trim()) count += 1;
+    } else if (block.type !== "subpage" && block.text?.trim()) {
+      count += 1;
+    }
+    if (block.children?.length) count += countContentBlocks(block.children);
+  }
+  return count;
+}
+
+/** The tree as indented lines: title, whether it is empty, and who owns it. */
+export function pageOutlineText(pages: AiOutlinePage[], maxLines = AI_OUTLINE_MAX_LINES): string {
+  if (pages.length === 0) return "";
+  const ids = new Set(pages.map((page) => page.id));
+  const childrenOf = new Map<string | null, AiOutlinePage[]>();
+  for (const page of pages) {
+    const parent = page.parentId && ids.has(page.parentId) ? page.parentId : null;
+    const list = childrenOf.get(parent) ?? [];
+    list.push(page);
+    childrenOf.set(parent, list);
+  }
+
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const walk = (parent: string | null, depth: number) => {
+    for (const page of childrenOf.get(parent) ?? []) {
+      if (seen.has(page.id)) continue;
+      seen.add(page.id);
+      const subpages = (childrenOf.get(page.id) ?? []).length;
+      const notes: string[] = [];
+      if (page.blockCount > 0) {
+        notes.push(`${page.blockCount} block${page.blockCount === 1 ? "" : "s"}`);
+      } else {
+        // A month that only holds week pages is not "empty": it has no text of
+        // its own, and saying so stops the model from reporting it as missing.
+        notes.push(subpages > 0 ? "no text of its own" : "empty");
+      }
+      if (subpages > 0) notes.push(`${subpages} subpage${subpages === 1 ? "" : "s"}`);
+      if (page.open) notes.push("open now");
+      if (page.ownerName) notes.push(`created by ${page.ownerName}`);
+      lines.push(`${"  ".repeat(depth)}- ${page.title || "Untitled"} [${notes.join(", ")}]`);
+      walk(page.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+
+  if (lines.length <= maxLines) return lines.join("\n");
+  return [...lines.slice(0, maxLines), `…and ${lines.length - maxLines} more pages`].join("\n");
 }
 
 /** Flatten a page's blocks to plain text so the model can see what is already there. */
@@ -214,6 +290,7 @@ export function buildAiUserPrompt(input: {
   pinnedPath?: string | null;
   referencePage?: Page | null;
   referencePath?: string | null;
+  pageOutline?: string | null;
   history?: AiChatMessage[];
 }): string {
   const outline = pageBlockOutline(input.page);
@@ -222,6 +299,13 @@ export function buildAiUserPrompt(input: {
         .map((page) => `- ${page.id} — ${page.path}${page.id === input.openPageId ? " (currently open)" : ""}`)
         .join("\n")
     : "- (none)";
+
+  const tree = input.pageOutline
+    ? [
+        'The whole team tree (indent = subpage. "empty" = nothing on the page at all; "no text of its own" = it only holds subpages):',
+        input.pageOutline
+      ].join("\n")
+    : "";
 
   const referenceOutline = input.referencePage ? pageBlockOutline(input.referencePage) : "";
   const reference = referenceOutline
@@ -246,6 +330,8 @@ export function buildAiUserPrompt(input: {
   return [
     "Pages you can write to:",
     candidates,
+    "",
+    tree,
     "",
     heading,
     outline || "(empty page)",
@@ -571,6 +657,7 @@ export async function requestAiDraft(input: {
   pinnedPath?: string | null;
   referencePage?: Page | null;
   referencePath?: string | null;
+  pageOutline?: string | null;
   history?: AiChatMessage[];
 }): Promise<AiDraftPayload> {
   const apiKey = getAiApiKey();
