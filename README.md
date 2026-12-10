@@ -377,6 +377,21 @@ A page the instruction names but that is not open gets a **second pass**: the
 model is shown that page's blocks and asked again, so it can patch lines it could
 not see and cannot replace a page blind.
 
+The model only ever sees one page's blocks at a time, so "do this week's report
+like last week's" is handled by a **reference page**: the page open in the panel,
+when it is not the page being written, is appended read-only —
+
+```
+Reference page (read-only — copy the shape, never the figures): December 2026 / Week 4
+[id=…] H2: Week 4 Report
+[id=…] TABLE 3x2: Metric | Value; Claims | 6710; Tickets | 40
+```
+
+It carries block ids, but they are not on the page being written: an operation
+that names one is dropped like any other unknown id, and a patch made only of
+them is refused. The preview says where the shape came from, and a page owned by
+someone else is never used as a reference.
+
 It can also edit what is already on a page. If the instruction changes specific
 lines, the draft is a **patch**: a list of `update`, `delete` and `insert_after`
 operations against block ids from the page it was shown, previewed as
