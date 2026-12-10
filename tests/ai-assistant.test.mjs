@@ -2417,3 +2417,79 @@ test("the prompt asks for all ten sections and a question only as a last resort"
   assert.match(monthly, /write the whole summary even when a week has no figure/);
   assert.doesNotMatch(monthly, /ten numbered level-3 sections/);
 });
+
+
+test("a report that stops at section five is asked for the rest", async () => {
+  const five = {
+    mode: "create",
+    targetPageId: null,
+    newPageParentId: null,
+    title: "Week 4",
+    summary: "Five sections.",
+    questions: [],
+    blocks: [
+      { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+      { type: "heading", level: 2, text: "November Week 4" },
+      ...[1, 2, 3, 4, 5].flatMap((number) => [
+        { type: "heading", level: 3, text: `${number}. Section ${number}` },
+        { type: "paragraph", text: `Prose for section ${number}.` }
+      ])
+    ]
+  };
+  const rest = {
+    ...five,
+    summary: "",
+    blocks: [6, 7, 8, 9, 10].flatMap((number) => [
+      { type: "heading", level: 3, text: `${number}. Section ${number}` },
+      { type: "paragraph", text: `Prose for section ${number}.` }
+    ])
+  };
+
+  const replies = [five, rest];
+  const prompts = [];
+  globalThis.fetch = async (_url, init) => {
+    prompts.push(JSON.parse(init.body).messages[1].content);
+    const reply = replies.shift() ?? rest;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: JSON.stringify(reply) }, finish_reason: "stop" }] })
+    };
+  };
+
+  process.env.OPENAI_API_KEY = "test-key";
+  const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+  const payload = await requestAiDraft({
+    instruction: "gawa mo report ko week 4 of november",
+    page: null,
+    candidates: [],
+    openPageId: null
+  });
+
+  const headings = payload.blocks.filter((block) => block.type === "heading" && block.level === 3).map((block) => block.text);
+  assert.deepEqual(headings, ["1. Section 1", "2. Section 2", "3. Section 3", "4. Section 4", "5. Section 5", "6. Section 6", "7. Section 7", "8. Section 8", "9. Section 9", "10. Section 10"]);
+  assert.equal(prompts.length, 2, "one call to write, one to continue");
+  assert.match(prompts[1], /Sections already written: 1, 2, 3, 4, 5/);
+  assert.match(prompts[1], /Write only sections 6, 7, 8, 9, 10/);
+});
+
+test("a short note is not continued", async () => {
+  const note = {
+    mode: "create",
+    targetPageId: null,
+    newPageParentId: null,
+    title: "Note",
+    summary: "",
+    questions: [],
+    blocks: [{ type: "paragraph", text: "Done." }]
+  };
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(note) }, finish_reason: "stop" }] }) };
+  };
+  process.env.OPENAI_API_KEY = "test-key";
+  const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+  await requestAiDraft({ instruction: "add a note", page: null, candidates: [], openPageId: null });
+  assert.equal(calls, 1, "no numbered template, so no continuation");
+});

@@ -1108,7 +1108,7 @@ type ChatCompletionResponse = {
   choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
 };
 
-export async function requestAiDraft(input: {
+export interface AiDraftInput {
   instruction: string;
   page: Page | null;
   candidates: PageCandidate[];
@@ -1121,7 +1121,19 @@ export async function requestAiDraft(input: {
   pageOutline?: string | null;
   subpageText?: string | null;
   history?: AiChatMessage[];
-}): Promise<AiDraftPayload> {
+}
+
+const WEEKLY_SECTION_COUNT = 10;
+
+/** The numbered level-3 sections a draft already has. */
+function sectionsWritten(blocks: PageBlock[]): number[] {
+  return blocks
+    .filter((block) => block.type === "heading" && block.level === 3)
+    .map((block) => Number(/^\s*(\d{1,2})[.)]/.exec(block.text ?? "")?.[1] ?? 0))
+    .filter((value) => value > 0);
+}
+
+async function requestOnce(input: AiDraftInput, extra: string): Promise<AiDraftPayload> {
   const apiKey = getAiApiKey();
   if (!apiKey) throw new AiAssistantError("The report assistant is not configured.");
 
@@ -1144,7 +1156,7 @@ export async function requestAiDraft(input: {
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: buildAiSystemPrompt() },
-            { role: "user", content: buildAiUserPrompt(input) }
+            { role: "user", content: extra ? `${buildAiUserPrompt(input)}\n\n${extra}` : buildAiUserPrompt(input) }
           ]
         })
       },
@@ -1184,4 +1196,45 @@ export async function requestAiDraft(input: {
   }
 
   return parseAiDraftPayload(content);
+}
+
+/**
+ * A small model stops in the middle of the ten-section template: the raw reply
+ * ended at the heading "6. Key Outcomes" with finish_reason "stop". So a report
+ * that arrives with sections missing is asked for the rest, twice at most, and
+ * the blocks are joined. Nothing is written twice: the continuation is told
+ * which sections exist and which are missing.
+ */
+export async function requestAiDraft(input: AiDraftInput): Promise<AiDraftPayload> {
+  const payload = await requestOnce(input, "");
+  if (input.conversationOnly || payload.blocks.length === 0 || payload.questions.length > 0) return payload;
+  if (wantsMonthlySummary(input.instruction)) return payload;
+
+  for (let round = 0; round < 2; round += 1) {
+    const written = sectionsWritten(payload.blocks);
+    // Only a draft that has started the numbered template is continued: a short
+    // note or a patch is a complete answer in its own right.
+    if (written.length === 0) break;
+    const missing = Array.from({ length: WEEKLY_SECTION_COUNT }, (_, index) => index + 1)
+      .filter((number) => !written.includes(number));
+    if (missing.length === 0) break;
+
+    const done = written.length > 0 ? `Sections already written: ${written.join(", ")}.` : "";
+    const extra = [
+      `Continue the same report. ${done}`,
+      `Write only sections ${missing.join(", ")} now, in the same JSON shape, starting with the heading "${missing[0]}. " and the section title the rules give it.`,
+      "Do not repeat a section that is already written, do not restate the metrics table, keep the same voice."
+    ].join("\n");
+
+    const rest = await requestOnce(input, extra);
+    const fresh = rest.blocks.filter((block) => {
+      if (block.type !== "heading" || block.level !== 3) return true;
+      const number = Number(/^\s*(\d{1,2})[.)]/.exec(block.text ?? "")?.[1] ?? 0);
+      return number > 0 && !written.includes(number);
+    });
+    if (fresh.length === 0) break;
+    payload.blocks.push(...fresh);
+    if (rest.summary && !payload.summary) payload.summary = rest.summary;
+  }
+  return payload;
 }
