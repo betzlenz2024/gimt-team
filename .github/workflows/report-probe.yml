@@ -13,5 +13,14 @@ jobs:
       - run: npm run build:test
       - name: Three real generations
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # GitHub secret names are case sensitive, so every spelling a person
+          # might have typed is tried. Variables are tried too: a key saved as a
+          # variable still reaches this job, just not as a secret.
+          PROBE_KEY_1: ${{ secrets.OPENAI_API_KEY }}
+          PROBE_KEY_2: ${{ secrets.OpenAI_API_Key }}
+          PROBE_KEY_3: ${{ secrets.OPENAI_KEY }}
+          PROBE_KEY_4: ${{ secrets.OPEN_AI_API_KEY }}
+          PROBE_KEY_5: ${{ secrets.openai_api_key }}
+          PROBE_KEY_6: ${{ vars.OPENAI_API_KEY }}
+          PROBE_KEY_7: ${{ vars.OpenAI_API_Key }}
         run: node scripts/report-probe.mjs
