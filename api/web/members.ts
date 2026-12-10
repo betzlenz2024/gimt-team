@@ -16,7 +16,8 @@ import {
   updatePage,
   wouldCreateCycle
 } from "../../src/lib/pages.js";
-import { getSupabase, type PageBlock } from "../../src/lib/supabase.js";
+import { optionalEnv } from "../../src/lib/config.js";
+import { getSupabase, type Page, type PageBlock } from "../../src/lib/supabase.js";
 import {
   AI_DRAFT_TTL_SECONDS,
   AI_MAX_INSTRUCTION_LENGTH,
@@ -29,6 +30,7 @@ import {
   isAiConfigured,
   countContentBlocks,
   pageOutlineText,
+  subpageContextText,
   prioritiseOutlineRows,
   blocksPlainText,
   pagePlainText,
@@ -70,6 +72,19 @@ function sendJson(response: any, statusCode: number, payload: unknown) {
  * forgery. A missing Origin is allowed: non-browser callers and the test suite
  * send none, and they are not the CSRF threat.
  */
+/**
+ * The site the report will be read on. A link the model writes goes into a page
+ * that gets pasted into Discourse, so a relative "/?page=" would not survive.
+ */
+function publicBaseUrl(request: any): string {
+  const configured = (optionalEnv("PUBLIC_BASE_URL") || "").replace(/\/$/, "");
+  if (configured) return configured;
+  const host = request.headers?.["x-forwarded-host"] ?? request.headers?.host ?? request.headers?.Host;
+  if (!host) return "";
+  const proto = String(request.headers?.["x-forwarded-proto"] ?? "").split(",")[0].trim() || "https";
+  return `${proto}://${String(host).split(",")[0].trim()}`;
+}
+
 function isCrossSite(request: any): boolean {
   const origin = request.headers?.origin ?? request.headers?.Origin;
   if (!origin) return false;
@@ -651,6 +666,34 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       }))
     );
 
+    // A monthly summary cannot be written from counts: the model has to read the
+    // weeks. Only the children of the page being written into are sent, so an
+    // ordinary report costs the same as before.
+    const contentById = new Map(contents.map((row) => [row.id, row.content ?? []]));
+    const subpageTextFor = async (target: Page | null): Promise<string | null> => {
+      if (!target) return null;
+      const children = summaries.filter((row) => row.parent_id === target.id);
+      if (children.length === 0) return null;
+      const missing = children.filter((row) => !contentById.has(row.id)).map((row) => row.id);
+      for (const row of await listPageContents(db, missing)) contentById.set(row.id, row.content ?? []);
+      const links = await listPageShareLinks(db, [target.id, ...children.map((row) => row.id)]);
+      const base = publicBaseUrl(request);
+      const linkOf = new Map(links.map((row) => [row.id, `${base}/?page=${encodeURIComponent(row.share_token)}`]));
+      const own = linkOf.get(target.id);
+      return [
+        own ? `This page's own link (use it for the archive line): ${own}` : "",
+        subpageContextText(
+          target.title || "Untitled",
+          children.map((row) => ({
+            title: row.title || "Untitled",
+            link: linkOf.get(row.id) ?? null,
+            blocks: contentById.get(row.id) ?? []
+          }))
+        )
+      ].filter(Boolean).join("\n");
+    };
+    let subpageText = await subpageTextFor(page);
+
     const candidates: PageCandidate[] = owned
       .slice()
       .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
@@ -675,6 +718,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         referencePage: openReferencePage,
         referencePath,
         pageOutline,
+        subpageText,
         history
       });
     } catch (error) {
@@ -710,6 +754,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       // The page the model was just shown is the obvious thing to copy, so it
       // becomes the read-only reference for the page it actually wants.
       referencePath = page ? pathOf(page.id) : null;
+      const targetSubpages = await subpageTextFor(targetPage);
       try {
         payload = await requestAiDraft({
           instruction,
@@ -719,8 +764,10 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
           pinnedPath,
           referencePage: page,
           referencePath,
+          subpageText: targetSubpages,
           history
         });
+        subpageText = targetSubpages;
         target = resolveDraftTarget(payload, {
           explicitPageId: targetPage.id,
           openPageId: targetPage.id,
@@ -756,6 +803,11 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     }
 
     const warnings: string[] = [];
+    if (explicitPageId && payload.mode === "create" && target.mode === "replace") {
+      warnings.push(
+        "The assistant wanted to write a new page, but the page you picked is used instead: applying this replaces its content."
+      );
+    }
     let operations = target.mode === "patch" ? payload.operations : [];
 
     if (target.mode === "patch") {
@@ -779,7 +831,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       ...findUnverifiedNumbers(
         payload.blocks,
         operations,
-        `${instruction}\n${historyText}\n${pagePlainText(page)}\n${pagePlainText(targetPage)}`
+        `${instruction}\n${historyText}\n${subpageText ?? ""}\n${pagePlainText(page)}\n${pagePlainText(targetPage)}`
       )
     );
 

@@ -459,6 +459,22 @@ Set `OPENAI_API_KEY` to turn it on (`AI_MODEL` defaults to `gpt-4o-mini`, and
 `AI_BASE_URL` overrides the endpoint for a compatible provider). Without a key
 the endpoint answers `503` and the sheet says it is not configured.
 
+### Monthly summaries
+
+Ask for a monthly summary ("gumawa ka ng monthly summary ng December") and the
+assistant writes a **new page under the month** instead of editing it. To make
+that possible the prompt carries the text of the page's subpages — up to 8 pages,
+3,000 characters each, 12,000 in total — plus their share links, so the summary
+can quote the weeks and end with a real archive link. The same text is added to
+the number check, so a figure copied from a week is not flagged as unsourced.
+
+The summary is laid out as a title heading, `Monthly Overview`, one section per
+week (`Support: N ticket conversations.` and `Key Highlights:`), then
+`Monthly Highlights` and `Challenges & Continuing Priorities`.
+
+If the moderator picks the month in the "Write into" panel the choice still wins,
+so the draft would *replace* the month page — the preview says so before Proceed.
+
 Two budgets per member per hour: 60 requests (every message is a model call) and
 20 stored drafts. They are separate on purpose — a long conversation must not
 use up the right to write a report.

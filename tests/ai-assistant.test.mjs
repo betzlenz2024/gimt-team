@@ -1320,3 +1320,151 @@ test("a patch is logged as the change it made", async () => {
   assert.equal(messages.length, 2);
   assert.equal(messages[1].content, "Handled 40 support tickets. → Handled 55 support tickets.");
 });
+
+
+test("a monthly summary is written from the weeks, not from their block counts", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const december = await createPage(cookie, "December 2026", [], null);
+  await createPage(cookie, "Week 1: December 1–7", [
+    { type: "paragraph", text: "Support: 13 ticket conversations." },
+    { type: "paragraph", text: "Reported 9 new verified wallets and 114 confirmed G$ claims." }
+  ], december);
+  await createPage(cookie, "Week 2: December 8–14", [
+    { type: "paragraph", text: "Support: 38 ticket conversations." },
+    { type: "paragraph", text: "Contributed 10,000 G$ to community initiatives." }
+  ], december);
+
+  nextModelReply = {
+    reply: "Wrote a summary of the two weeks under December 2026.",
+    mode: "create", title: "December 2026 Summary",
+    newPageParentId: december,
+    blocks: [
+      { type: "heading", level: 2, text: "GoodDollar Moderation Report | December 2026" },
+      { type: "heading", level: 3, text: "Week 1: December 1–7" },
+      { type: "paragraph", text: "Support: 13 ticket conversations." },
+      { type: "heading", level: 3, text: "Week 2: December 8–14" },
+      { type: "paragraph", text: "Support: 38 ticket conversations." }
+    ],
+    operations: [], summary: "Summarises December week by week.", questions: []
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    // The real flow: December is open and "Write into" stays on Auto.
+    body: { instruction: "gumawa ka ng monthly summary sa month of december", openPageId: december }
+  });
+  assert.equal(drafted.statusCode, 200);
+
+  // The weeks' own words reach the model.
+  assert.match(lastModelPrompt, /Text of the pages under "December 2026"/);
+  assert.match(lastModelPrompt, /Support: 13 ticket conversations\./);
+  assert.match(lastModelPrompt, /Reported 9 new verified wallets and 114 confirmed G\$ claims\./);
+  assert.match(lastModelPrompt, /Contributed 10,000 G\$ to community initiatives\./);
+
+  // A figure taken from a week is sourced, so it is not flagged.
+  assert.deepEqual(drafted.json().draft.warnings, []);
+
+  // The summary becomes a page under the month, not a rewrite of it.
+  const draft = drafted.json().draft;
+  assert.equal(draft.mode, "create");
+  assert.equal(draft.parentId, december);
+  assert.equal(draft.title, "December 2026 Summary");
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
+  assert.equal(applied.statusCode, 201);
+  const summary = store.pages.find((page) => page.title === "December 2026 Summary");
+  assert.ok(summary, "the summary page exists");
+  assert.equal(summary.parent_id, december);
+  assert.equal(store.pages.find((page) => page.id === december).content.length, 0, "the month page is untouched");
+});
+
+test("a page with no subpages sends no subpage text", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const week = await createPage(cookie, "Week 4 of November", [
+    { type: "paragraph", text: "Handled 40 support tickets." }
+  ]);
+  nextModelReply = REPORT_REPLY;
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Write my report. Handled 40 support tickets.", pageId: week }
+  });
+  assert.doesNotMatch(lastModelPrompt, /Text of the pages under/);
+});
+
+test("the month's own share link is offered for the archive line", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const december = await createPage(cookie, "December 2026", [], null);
+  store.pages.find((page) => page.id === december).share_token = "abc123token";
+  await createPage(cookie, "Week 1: December 1–7", [{ type: "paragraph", text: "Support: 13 ticket conversations." }], december);
+
+  nextModelReply = {
+    reply: "Done.", mode: "create", title: "December 2026 Summary", newPageParentId: december,
+    blocks: [{ type: "paragraph", text: "Support: 13 ticket conversations." }],
+    operations: [], summary: "Summarises December.", questions: []
+  };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "gumawa ng monthly summary ng december", openPageId: december }
+  });
+  assert.equal(drafted.statusCode, 200);
+  assert.match(lastModelPrompt, /This page's own link \(use it for the archive line\): \/\?page=abc123token/);
+  assert.match(lastModelPrompt, /- Week 1: December 1–7 — \/\?page=/);
+});
+
+test("picking the month in the panel warns that the summary would replace it", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const december = await createPage(cookie, "December 2026", [
+    { type: "paragraph", text: "Month cover note." }
+  ], null);
+  await createPage(cookie, "Week 1: December 1–7", [{ type: "paragraph", text: "Support: 13 ticket conversations." }], december);
+
+  nextModelReply = {
+    reply: "Done.", mode: "create", title: "December 2026 Summary", newPageParentId: december,
+    blocks: [{ type: "paragraph", text: "Support: 13 ticket conversations." }],
+    operations: [], summary: "Summarises December.", questions: []
+  };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "gumawa ng monthly summary ng december", pageId: december }
+  });
+  assert.equal(drafted.statusCode, 200);
+  const draft = drafted.json().draft;
+  assert.equal(draft.pageId, december, "the picked page is still final");
+  assert.equal(draft.mode, "replace");
+  assert.match(draft.warnings.join(" "), /replaces its content/);
+});
+
+test("share links in the prompt are absolute when the site is known", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const december = await createPage(cookie, "December 2026", [], null);
+  store.pages.find((page) => page.id === december).share_token = "abc123token";
+  await createPage(cookie, "Week 1: December 1–7", [{ type: "paragraph", text: "Support: 13 ticket conversations." }], december);
+
+  nextModelReply = {
+    reply: "Done.", mode: "create", title: "December 2026 Summary", newPageParentId: december,
+    blocks: [{ type: "paragraph", text: "Support: 13 ticket conversations." }],
+    operations: [], summary: "Summarises December.", questions: []
+  };
+
+  process.env.PUBLIC_BASE_URL = "https://gimtteam.vercel.app/";
+  try {
+    await call(`${AI}&action=draft`, {
+      method: "POST",
+      cookie,
+      body: { instruction: "gumawa ng monthly summary ng december", openPageId: december }
+    });
+  } finally {
+    delete process.env.PUBLIC_BASE_URL;
+  }
+
+  assert.match(lastModelPrompt, /https:\/\/gimtteam\.vercel\.app\/\?page=abc123token/);
+});
