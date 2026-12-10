@@ -1023,3 +1023,94 @@ test("the model's own earlier words are not a source of figures", async () => {
   const warnings = drafted.json().draft.warnings.join(" ");
   assert.match(warnings, /not in your instruction/, "a number the model said itself is still flagged");
 });
+
+// --- the tree the model is given -------------------------------------------
+
+const { countContentBlocks, pageOutlineText } = await import("../.test-build/src/lib/ai-assistant.js");
+
+test("a page counts as empty when it holds nothing but links", () => {
+  assert.equal(countContentBlocks([]), 0);
+  assert.equal(countContentBlocks([{ id: "a", type: "paragraph", text: "   " }]), 0);
+  assert.equal(countContentBlocks([{ id: "b", type: "subpage", text: "Week 1", pageId: "p1" }]), 0);
+  assert.equal(countContentBlocks([{ id: "c", type: "paragraph", text: "Handled 40 tickets." }]), 1);
+  assert.equal(
+    countContentBlocks([{ id: "d", type: "table", text: "", table: { header: true, rows: [["Metric", "Value"], ["Tickets", "40"]] } }]),
+    1
+  );
+  assert.equal(
+    countContentBlocks([
+      { id: "e", type: "toggle", text: "Summary", children: [{ id: "f", type: "paragraph", text: "Inside." }] }
+    ]),
+    2,
+    "children count too"
+  );
+});
+
+test("the outline is indented, marks empty pages, and names other owners", () => {
+  const text = pageOutlineText([
+    { id: "root", parentId: null, title: "Moderation Reports", blockCount: 1, open: true },
+    { id: "may", parentId: "root", title: "May 2026", blockCount: 3 },
+    { id: "jun", parentId: "root", title: "June 2026", blockCount: 0 },
+    { id: "junw1", parentId: "jun", title: "Week 1", blockCount: 0, ownerName: "Nena" }
+  ]);
+
+  assert.match(text, /^- Moderation Reports \[1 block, 2 subpages, open now\]$/m);
+  assert.match(text, /^ {2}- May 2026 \[3 blocks\]$/m);
+  assert.match(text, /^ {2}- June 2026 \[no text of its own, 1 subpage\]$/m);
+  assert.match(text, /^ {4}- Week 1 \[empty, created by Nena\]$/m);
+});
+
+test("a huge tree is cut, and says how much it left out", () => {
+  const pages = Array.from({ length: 10 }, (_, index) => ({
+    id: `p${index}`, parentId: null, title: `Page ${index}`, blockCount: 0
+  }));
+  const text = pageOutlineText(pages, 4);
+  assert.equal(text.split("\n").length, 5);
+  assert.match(text, /…and 6 more pages$/);
+});
+
+test("the model is shown the months that have no report yet", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const root = await createPage(cookie, "Moderation Reports", [
+    { type: "paragraph", text: "Each month contains weekly reports." }
+  ]);
+  await createPage(cookie, "May 2026", [{ type: "paragraph", text: "Handled 40 support tickets." }], root);
+  await createPage(cookie, "June 2026", [], root);
+  await createPage(cookie, "July 2026", [], root);
+
+  nextModelReply = {
+    reply: "June 2026 and July 2026 have no report yet.",
+    mode: "replace", blocks: [], operations: [], summary: "", questions: []
+  };
+
+  const answered = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "tignan mo kung alin sa mga buwan ang wala pang report", openPageId: root }
+  });
+
+  assert.equal(answered.statusCode, 200);
+  assert.equal(answered.json().reply, "June 2026 and July 2026 have no report yet.");
+  assert.match(lastModelPrompt, /The whole team tree/);
+  assert.match(lastModelPrompt, /^- Moderation Reports \[1 block, 3 subpages, open now\]$/m);
+  assert.match(lastModelPrompt, /^ {2}- May 2026 \[1 block\]$/m);
+  assert.match(lastModelPrompt, /^ {2}- June 2026 \[empty\]$/m);
+  assert.match(lastModelPrompt, /^ {2}- July 2026 \[empty\]$/m);
+});
+
+test("the tree does not leak who owns a page you created", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const root = await createPage(cookie, "My Reports", []);
+  await createPage(cookie, "Nena's page", [], root);
+
+  nextModelReply = { reply: "Okay.", mode: "replace", blocks: [], operations: [], summary: "", questions: [] };
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "what is missing", openPageId: root }
+  });
+
+  assert.doesNotMatch(lastModelPrompt, /created by Betz/, "your own pages are not labelled with your name");
+});

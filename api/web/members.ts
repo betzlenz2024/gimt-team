@@ -8,6 +8,7 @@ import {
   getPageById,
   getPageByShareToken,
   isValidShareToken,
+  listPageContents,
   listPageShareLinks,
   listPageSummaries,
   sanitizeBlocks,
@@ -25,6 +26,8 @@ import {
   getAiModel,
   isAiAdmin,
   isAiConfigured,
+  countContentBlocks,
+  pageOutlineText,
   pagePlainText,
   normaliseHistory,
   requestAiDraft,
@@ -600,6 +603,24 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     const openReferencePage = referenceId ? await getPageById(db, referenceId) : null;
     let referencePath = referenceId ? pathOf(referenceId) : null;
 
+    // The whole tree goes to the model, not just the page that is open: "which
+    // months still have no report" is a question about the structure, and the
+    // model can only answer it if it can see the structure.
+    const OUTLINE_MAX_PAGES = 150;
+    const outlineRows = summaries.slice(0, OUTLINE_MAX_PAGES);
+    const contents = await listPageContents(db, outlineRows.map((row) => row.id));
+    const blocksById = new Map(contents.map((row) => [row.id, countContentBlocks(row.content ?? [])]));
+    const pageOutline = pageOutlineText(
+      outlineRows.map((row) => ({
+        id: row.id,
+        parentId: row.parent_id,
+        title: row.title,
+        blockCount: blocksById.get(row.id) ?? 0,
+        ownerName: row.created_by_member_id === session.memberId ? null : row.created_by_member_name,
+        open: row.id === outlinedPageId
+      }))
+    );
+
     const candidates: PageCandidate[] = owned
       .slice()
       .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
@@ -623,6 +644,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         openPageId: outlinedPageId,
         referencePage: openReferencePage,
         referencePath,
+        pageOutline,
         history
       });
     } catch (error) {
