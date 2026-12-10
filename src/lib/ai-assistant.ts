@@ -121,7 +121,8 @@ export function buildAiSystemPrompt(): string {
     '5. Stay faithful to the instruction. Do not upgrade "reported" to "resolved", and do not add work that was not mentioned.',
     '6. "summary" is one sentence describing what changes.',
     '7. Use heading level 2 for a report title and level 3 for sections.',
-    '8. For "patch", never use an id that is not in the outline, and never send an empty "text" — use "delete" instead.'
+    '8. For "patch", never use an id that is not in the outline, and never send an empty "text" — use "delete" instead.',
+    '9. A "Reference page" is there for shape only: never put its block ids in an operation, and never copy its figures or facts unless the instruction repeats them.'
   ].join("\n");
 }
 
@@ -181,6 +182,8 @@ export function buildAiUserPrompt(input: {
   candidates: PageCandidate[];
   openPageId: string | null;
   pinnedPath?: string | null;
+  referencePage?: Page | null;
+  referencePath?: string | null;
 }): string {
   const outline = pageBlockOutline(input.page);
   const candidates = input.candidates.length
@@ -188,6 +191,11 @@ export function buildAiUserPrompt(input: {
         .map((page) => `- ${page.id} — ${page.path}${page.id === input.openPageId ? " (currently open)" : ""}`)
         .join("\n")
     : "- (none)";
+
+  const referenceOutline = input.referencePage ? pageBlockOutline(input.referencePage) : "";
+  const reference = referenceOutline
+    ? `Reference page (read-only — copy the shape, never the figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
+    : "";
 
   const heading = input.pinnedPath
     ? `You are writing into: ${input.pinnedPath}`
@@ -201,6 +209,8 @@ export function buildAiUserPrompt(input: {
     "",
     heading,
     outline || "(empty page)",
+    "",
+    reference,
     "",
     input.pinnedPath ? 'Write into that page: "patch" if the instruction changes specific lines, "append" for a new section, "replace" to rewrite it.' : "",
     "Instruction:",
@@ -517,6 +527,8 @@ export async function requestAiDraft(input: {
   candidates: PageCandidate[];
   openPageId: string | null;
   pinnedPath?: string | null;
+  referencePage?: Page | null;
+  referencePath?: string | null;
 }): Promise<AiDraftPayload> {
   const apiKey = getAiApiKey();
   if (!apiKey) throw new AiAssistantError("The report assistant is not configured.");

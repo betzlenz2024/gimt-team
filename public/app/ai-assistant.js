@@ -186,10 +186,15 @@ function renderDraft(value) {
     ? `<ul class="pg-ai-ops">${renderOperations(value.operations || [])}</ul>`
     : `<div class="pg-ai-blocks">${renderBlocks(value.blocks || [])}</div>`;
 
+  const reference = value.referencePath
+    ? `<p class="pg-ai-preview-meta">Shape copied from “${escapeHtml(value.referencePath)}” (read-only — its lines were not touched)</p>`
+    : "";
+
   return `
     <div class="pg-ai-preview">
       <p class="pg-ai-preview-summary">${escapeHtml(value.summary || "")}</p>
       <p class="pg-ai-preview-meta">${where} · draft expires ${escapeHtml(new Date(value.expiresAt).toLocaleTimeString())}</p>
+      ${reference}
       ${warnings}
       ${body}
       <div class="pg-ai-actions">

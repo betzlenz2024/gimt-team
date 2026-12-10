@@ -14,7 +14,7 @@ process.env.SESSION_SECRET = "test-session-secret";
 process.env.SUPABASE_URL = "https://example.supabase.co";
 process.env.SUPABASE_SERVICE_ROLE_KEY = "test-key";
 process.env.OPENAI_API_KEY = "test-openai-key";
-process.env.AI_ASSISTANT_ADMINS = "betz,omar";
+process.env.AI_ASSISTANT_ADMINS = "betz,omar,nena";
 delete process.env.AI_BASE_URL;
 
 let store = {};
@@ -25,6 +25,8 @@ let modelReplies = [];
 let finishReasonOverride = null;
 let modelCalls = 0;
 let lastModelPrompt = "";
+/** Every prompt sent during the test, in order: the second pass sends a second one. */
+let modelPrompts = [];
 
 function jsonResponse(data, status = 200) {
   return {
@@ -69,6 +71,7 @@ globalThis.fetch = async (input, init = {}) => {
     modelCalls += 1;
     const body = JSON.parse(init.body);
     lastModelPrompt = body.messages?.[1]?.content ?? "";
+    modelPrompts.push(lastModelPrompt);
     const reply = modelReplies.length > 0 ? modelReplies.shift() : nextModelReply;
     if (!reply) return jsonResponse({ error: "no reply queued" }, 500);
     const content = typeof reply === "string" ? reply : JSON.stringify(reply);
@@ -171,6 +174,7 @@ const reset = () => {
   modelReplies = [];
   finishReasonOverride = null;
   lastModelPrompt = "";
+  modelPrompts = [];
 };
 
 const REPORT_REPLY = {
@@ -785,4 +789,130 @@ test("a reply that was cut off is an error, not a half report", async () => {
   assert.equal(drafted.statusCode, 502);
   assert.match(drafted.json().error, /cut off/);
   assert.equal((store.ai_drafts ?? []).length, 0, "nothing is stored for a truncated reply");
+});
+
+test("the page you are looking at is offered as a read-only shape for the page you name", async () => {
+  reset();
+  const cookie = await sessionCookie("nena", "Nena");
+  const week4 = await createPage(cookie, "Week 4", [
+    { type: "heading", level: 2, text: "Week 4 Report" },
+    { type: "paragraph", text: "Handled 40 support tickets." }
+  ]);
+  const week1 = await createPage(cookie, "Week 1", []);
+
+  modelReplies = [
+    { ...REPORT_REPLY, targetPageId: week1 },
+    { ...REPORT_REPLY, targetPageId: week1 }
+  ];
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Gawa ka ng report para sa Week 1, gaya ng last week.", openPageId: week4 }
+  });
+
+  const draft = drafted.json().draft;
+  assert.equal(modelCalls, 2);
+  assert.match(lastModelPrompt, /Reference page \(read-only/, "the open page is labelled read-only");
+  assert.match(lastModelPrompt, /Handled 40 support tickets\./, "its lines are visible to the model");
+  assert.equal(draft.pageId, week1, "the draft still lands on the page that was named");
+  assert.equal(draft.referencePath, "Week 4", "the preview says where the shape came from");
+});
+
+test("no reference is added when the page you are looking at is the one being written", async () => {
+  reset();
+  const cookie = await sessionCookie("nena", "Nena");
+  const week1 = await createPage(cookie, "Week 1", [{ type: "paragraph", text: "old line" }]);
+
+  nextModelReply = { ...REPORT_REPLY };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Gawa ka ng report.", openPageId: week1 }
+  });
+
+  assert.equal(modelCalls, 1);
+  assert.doesNotMatch(lastModelPrompt, /Reference page/);
+  assert.equal(drafted.json().draft.referencePath, null);
+});
+
+test("a patch cannot touch a line that only exists on the reference page", async () => {
+  reset();
+  const cookie = await sessionCookie("nena", "Nena");
+  const week4 = await createPage(cookie, "Week 4", [{ type: "paragraph", text: "Last week's line." }]);
+  const week1 = await createPage(cookie, "Week 1", [{ type: "paragraph", text: "This week's line." }]);
+  const referenceBlockId = store.pages.find((page) => page.id === week4).content[0].id;
+
+  modelReplies = [
+    { ...REPORT_REPLY, targetPageId: week1 },
+    {
+      mode: "patch",
+      targetPageId: week1,
+      newPageParentId: null,
+      title: null,
+      summary: "Rewrites last week's line.",
+      questions: [],
+      blocks: [],
+      operations: [{ op: "update", id: referenceBlockId, text: "Hijacked from the reference." }]
+    }
+  ];
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Palitan mo ang linya.", openPageId: week4 }
+  });
+
+  assert.match(lastModelPrompt, /Reference page \(read-only/, "the id was there to be copied");
+  assert.equal(drafted.statusCode, 400, "an edit that only matches the reference is refused");
+  assert.match(drafted.json().error, /did not match any line/);
+  assert.equal(store.pages.find((page) => page.id === week4).content[0].text, "Last week's line.");
+  assert.equal(store.pages.find((page) => page.id === week1).content[0].text, "This week's line.");
+});
+
+test("an open page owned by someone else is never used as a reference", async () => {
+  reset();
+  const nena = await sessionCookie("nena", "Nena");
+  const betz = await sessionCookie("betz", "Betz");
+  const betzPageOther = await createPage(betz, "Betz Week 4", [
+    { type: "paragraph", text: "Betz's numbers 918273 are none of your business." }
+  ]);
+  const nenaPage = await createPage(nena, "Week 1", []);
+
+  nextModelReply = { ...REPORT_REPLY, targetPageId: nenaPage };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie: nena,
+    body: { instruction: "Gawa ka ng report para sa Week 1.", openPageId: betzPageOther }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(modelPrompts.length, 2, "both passes ran, so both prompts are inspected");
+  assert.ok(modelPrompts.every((prompt) => !prompt.includes("918273")), "another member's content never reaches the model");
+  assert.doesNotMatch(lastModelPrompt, /Reference page/);
+  assert.equal(drafted.json().draft.referencePath, null);
+});
+
+test("picking a page in the panel keeps the open page as the reference", async () => {
+  reset();
+  const cookie = await sessionCookie("nena", "Nena");
+  const week4 = await createPage(cookie, "Week 4", [{ type: "paragraph", text: "Handled 40 support tickets." }]);
+  const week1 = await createPage(cookie, "Week 1", []);
+
+  nextModelReply = { ...REPORT_REPLY };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Gawa ka ng report.", pageId: week1, openPageId: week4 }
+  });
+
+  const draft = drafted.json().draft;
+  assert.equal(modelCalls, 1, "the page picked in the panel is already in front of the model");
+  assert.match(lastModelPrompt, /Reference page \(read-only/);
+  assert.match(lastModelPrompt, /Handled 40 support tickets\./);
+  assert.equal(draft.pageId, week1);
+  assert.equal(draft.referencePath, "Week 4", "the preview names the page the shape came from");
 });

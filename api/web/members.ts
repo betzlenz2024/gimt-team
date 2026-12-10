@@ -576,6 +576,17 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       return;
     }
 
+    // The page the moderator is looking at, when it is not the one being written
+    // into, is offered as a read-only shape to copy: "do this week's report like
+    // last week's" is the common case, and the model otherwise only ever sees one
+    // page at a time.
+    const referenceId =
+      requestedOpenId && requestedOpenId !== outlinedPageId && allowedPageIds.has(requestedOpenId)
+        ? requestedOpenId
+        : null;
+    const openReferencePage = referenceId ? await getPageById(db, referenceId) : null;
+    let referencePath = referenceId ? pathOf(referenceId) : null;
+
     const candidates: PageCandidate[] = owned
       .slice()
       .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
@@ -592,7 +603,14 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
 
     let payload;
     try {
-      payload = await requestAiDraft({ instruction, page, candidates, openPageId: outlinedPageId });
+      payload = await requestAiDraft({
+        instruction,
+        page,
+        candidates,
+        openPageId: outlinedPageId,
+        referencePage: openReferencePage,
+        referencePath
+      });
     } catch (error) {
       if (error instanceof AiAssistantError) {
         sendJson(response, 502, { ok: false, error: error.message });
@@ -623,13 +641,18 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // work it never saw. Ask again with that page's blocks in front of it.
     if (targetPage && target.pageId !== outlinedPageId) {
       const pinnedPath = pathOf(targetPage.id);
+      // The page the model was just shown is the obvious thing to copy, so it
+      // becomes the read-only reference for the page it actually wants.
+      referencePath = page ? pathOf(page.id) : null;
       try {
         payload = await requestAiDraft({
           instruction,
           page: targetPage,
           candidates,
           openPageId: targetPage.id,
-          pinnedPath
+          pinnedPath,
+          referencePage: page,
+          referencePath
         });
         target = resolveDraftTarget(payload, {
           explicitPageId: targetPage.id,
@@ -732,6 +755,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         pageId: target.pageId,
         pageTitle: targetPage ? targetPage.title : null,
         pagePath: target.pageId ? pathOf(target.pageId) : null,
+        referencePath,
         parentId: target.parentId,
         parentPath: target.parentId ? pathOf(target.parentId) : null,
         expiresAt: row.expires_at
