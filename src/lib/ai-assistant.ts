@@ -19,6 +19,8 @@ export type AiDraftPayload = {
   mode: AiDraftMode;
   targetPageId: string | null;
   newPageParentId: string | null;
+  /** Page titles from the top down, e.g. ["December 2026", "Week 1: December 1–7"]. */
+  targetPath: string[];
   title: string | null;
   blocks: PageBlock[];
   operations: BlockOperation[];
@@ -59,6 +61,8 @@ const MAX_OUTLINE_BLOCKS = 120;
  */
 const MAX_OUTLINE_TEXT = 1200;
 const MAX_OPERATIONS = 40;
+const MAX_TARGET_PATH_DEPTH = 3;
+const MAX_TARGET_PATH_TITLE = 120;
 const REQUEST_TIMEOUT_MS = 60000;
 
 export function getAiApiKey(): string | undefined {
@@ -136,7 +140,8 @@ export function buildAiSystemPrompt(): string {
     "",
     "Schema:",
     '{"reply":string,"mode":"create|replace|append|patch","targetPageId":string|null,"newPageParentId":string|null,',
-    ' "title":string|null,"blocks":[],"operations":[],"summary":string,"questions":[]}',
+    ' "targetPath":["<month page title>","<week page title>"],"title":string|null,',
+    ' "blocks":[],"operations":[],"summary":string,"questions":[]}',
     "",
     "Blocks:",
     '{"type":"heading","level":2,"text":"..."}',
@@ -149,6 +154,7 @@ export function buildAiSystemPrompt(): string {
     '{"op":"insert_after","id":"<block id>","blocks":[...]}',
     "",
     "Choosing a page:",
+    "- If the instruction names a month and a week (\"week 4 of november\", \"week 1 ng december\"), set targetPath to the titles from the top down, copying the exact titles from the tree when they exist.",
     "- If the instruction names one of the listed pages, set targetPageId to that id.",
     "- If the instruction asks for a new page, use mode \"create\" and set newPageParentId when it names a parent page.",
     "- Otherwise leave targetPageId null; the page that is open is used.",
@@ -182,7 +188,9 @@ export function buildAiSystemPrompt(): string {
     '   level 3 sections, numbered: "1. Moderation & Community Health", "2. User Support & Onboarding", "3. Recurring Issues & Technical Follow-ups", "4. Community & Ecosystem Support", "5. Metrics, Figures & Evidence", "6. Key Outcomes", "7. Next Week Focus Areas", "8. Challenges Encountered", "9. Additional Notes & Recommendations", "10. Overall Contribution".',
     '   Each section is two to four sentences of prose plus a bullet list when the instruction gives items. Section 5 carries the two-column metrics table, then a short "Metric Definitions" bullet list. Section 7 is a numbered list. A section with nothing to report gets one short sentence saying so — never invent content to fill it.',
     '17. The period line comes from the page you are writing into: a page titled "Week 1: December 1–7" is written as "December Week 1 (December 1–7, 2026)". Never carry over the month, week or dates of an older report, and never write a period that contradicts the page.',
-    '18. When the moderator says to put the report you just wrote into a named page ("ilagay mo ito sa week 1 ng december"), target that page and send the whole report again in "blocks" — do not summarise it and do not send only a part. Use "replace" when that page already has content and "create" when it does not. The figures stay exactly as they were.'
+    '18. When the moderator says to put the report you just wrote into a named page ("ilagay mo ito sa week 1 ng december"), target that page and send the whole report again in "blocks" — do not summarise it and do not send only a part. Use "replace" when that page already has content and "create" when it does not. The figures stay exactly as they were.',
+    '19. "targetPath" is how a month and a week are addressed: ["November 2026", "Week 4: November 24–30"]. Use the exact titles from the tree when they exist. When they do not, use "<Month> <Year>" for the month and "Week <N>: <Month> <first day>–<last day>" for the week, with the real dates. At most three titles.',
+    '20. If the instruction asks for a report but names no month and no week, and no page is open, do not guess and do not pick a page: put "Which month and week should this report go to?" in "questions" and return empty "blocks". When the moderator answers, write the report and set "targetPath" from the answer.',
   ].join("\n");
 }
 
@@ -576,6 +584,12 @@ export function parseAiDraftPayload(raw: string): AiDraftPayload {
     mode,
     targetPageId: asString(candidate.targetPageId, 64) || null,
     newPageParentId: asString(candidate.newPageParentId, 64) || null,
+    targetPath: Array.isArray(candidate.targetPath)
+      ? candidate.targetPath
+        .map((value) => asString(value, MAX_TARGET_PATH_TITLE))
+        .filter(Boolean)
+        .slice(0, MAX_TARGET_PATH_DEPTH)
+      : [],
     title: asString(candidate.title, 300) || null,
     blocks: sanitizeBlocks(normaliseModelBlocks(candidate.blocks)),
     operations: parseOperations(candidate.operations),
@@ -593,6 +607,59 @@ export function parseAiDraftPayload(raw: string): AiDraftPayload {
  * used. Patching is only allowed on the page the model was actually shown, so a
  * patch aimed at any other page becomes a replace.
  */
+/**
+ * Resolve "week 1 ng december" into the page it names, creating the parts that
+ * do not exist yet. Matching is by title, case-insensitively, walking down from
+ * the top so a second "Week 1" under another month is never picked by mistake.
+ */
+export function resolveDraftPath(
+  payload: AiDraftPayload,
+  options: {
+    explicitPageId: string | null;
+    openPageId: string | null;
+    outlinedPageId: string | null;
+    allowedPageIds: Set<string>;
+    pages: Array<{ id: string; title: string | null; parent_id: string | null }>;
+  }
+): DraftTarget & { createTitles: string[] } {
+  const fallback = resolveDraftTarget(payload, options);
+  // A pick in the panel is final, and a path is only meaningful for a new page.
+  if (options.explicitPageId || payload.targetPath.length === 0) {
+    return { ...fallback, createTitles: [] };
+  }
+
+  const normalise = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+  const titles = payload.targetPath.map(normalise);
+  let parentId: string | null = null;
+  let matched: { id: string; title: string | null; parent_id: string | null } | null = null;
+  let index = 0;
+
+  for (; index < titles.length; index += 1) {
+    const found = options.pages.find((page) =>
+      options.allowedPageIds.has(page.id)
+      && page.parent_id === parentId
+      && normalise(page.title ?? "") === titles[index]
+    );
+    if (!found) break;
+    matched = found;
+    parentId = found.id;
+  }
+
+  if (index === titles.length && matched) {
+    const mode: AiDraftMode = payload.mode === "create" ? "replace" : payload.mode;
+    return { pageId: matched.id, parentId: null, mode: mode === "patch" && matched.id !== options.outlinedPageId ? "replace" : mode, createTitles: [] };
+  }
+
+  // Everything from the first unmatched title down has to be created, in order.
+  const createTitles = payload.targetPath.slice(index);
+  return {
+    pageId: null,
+    parentId,
+    mode: "create",
+    createTitles
+  };
+}
+
 export function resolveDraftTarget(
   payload: AiDraftPayload,
   options: {
@@ -643,6 +710,12 @@ const NUMBER_PATTERN = /\d[\d,]*(?:\.\d+)?/g;
 const URL_PATTERN = /https?:\/\/\S+/gi;
 /** A contract address is a wall of digits that must not whitelist anything. */
 const HEX_ADDRESS_PATTERN = /0x[0-9a-fA-F]{16,}/g;
+/**
+ * Week numbers, dates and clock times are not report figures. "week 4 of
+ * november" and "2026-11-23" used to be demanded back from the draft as if the
+ * moderator had given a metric.
+ */
+const NON_FIGURE_PATTERN = /\bweek\s*\d+\b|\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b(?:19|20)\d{2}\b|\b\d{1,2}:\d{2}\b/gi;
 
 const NUMBER_WORDS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
@@ -666,7 +739,7 @@ function normaliseNumber(value: string): string {
  * of unrelated numbers.
  */
 export function collectNumbers(text: string): Set<string> {
-  const withoutAddresses = text.replace(HEX_ADDRESS_PATTERN, " ");
+  const withoutAddresses = text.replace(HEX_ADDRESS_PATTERN, " ").replace(NON_FIGURE_PATTERN, " ");
   const found = new Set<string>();
   for (const match of withoutAddresses.match(NUMBER_PATTERN) ?? []) found.add(normaliseNumber(match));
   return found;

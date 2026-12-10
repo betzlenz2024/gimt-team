@@ -464,6 +464,11 @@ create table if not exists public.ai_drafts (
   consumed_at timestamptz
 );
 
+-- The page titles a draft has to create, top down, when the moderator named a
+-- month and week that do not exist yet ("ilagay mo sa week 1 ng december").
+alter table if exists public.ai_drafts
+  add column if not exists path jsonb not null default '[]'::jsonb;
+
 create index if not exists ai_drafts_member_idx on public.ai_drafts(member_id, created_at desc);
 create index if not exists ai_drafts_page_idx on public.ai_drafts(page_id);
 

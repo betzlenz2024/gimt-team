@@ -245,18 +245,20 @@ test("drafting needs a session and an admin", async () => {
 test("a draft is stored server-side and applied by id only", async () => {
   reset();
   const cookie = await sessionCookie("betz", "Betz");
+  // A page that already has content is never written without Proceed, so the
+  // apply step is where a client could try to smuggle its own blocks in.
+  const pageId = await createPage(cookie, "Week 4 of November", [{ type: "paragraph", text: "old line" }]);
   nextModelReply = REPORT_REPLY;
 
   const drafted = await call(`${AI}&action=draft`, {
     method: "POST",
     cookie,
-    body: { instruction: "Write my report. Handled 40 support tickets." }
+    body: { instruction: "Write my report. Handled 40 support tickets.", pageId }
   });
   assert.equal(drafted.statusCode, 200);
   const draft = drafted.json().draft;
   assert.ok(draft.id);
-  assert.equal(draft.mode, "create");
-  assert.equal(draft.blocks.length, 3);
+  assert.equal(drafted.json().applied, false, "content would be replaced, so it waits");
   assert.equal(store.ai_drafts.length, 1);
   assert.equal(store.ai_drafts[0].member_id, "betz");
 
@@ -266,13 +268,12 @@ test("a draft is stored server-side and applied by id only", async () => {
     cookie,
     body: { draftId: draft.id, blocks: [{ type: "paragraph", text: "INJECTED" }] }
   });
-  assert.equal(applied.statusCode, 201);
+  assert.equal(applied.statusCode, 200);
 
-  const page = store.pages[0];
+  const page = store.pages.find((row) => row.id === pageId);
   const text = JSON.stringify(page.content);
   assert.match(text, /Handled 40 support ticket conversations/);
   assert.doesNotMatch(text, /INJECTED/);
-  assert.equal(page.created_by_member_id, "betz");
   assert.ok(store.ai_drafts[0].consumed_at, "draft is marked used");
 
   const again = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
@@ -496,7 +497,7 @@ test("append keeps the existing blocks and replace drops them", async () => {
   assert.doesNotMatch(JSON.stringify(store.pages[0].content), /KEEP ME/);
 });
 
-test("a new page can be created under a named parent", async () => {
+test("a new page is created under a named parent and saved at once", async () => {
   reset();
   const cookie = await sessionCookie("betz", "Betz");
   const parentId = await createPage(cookie, "Monthly reports", [{ type: "paragraph", text: "index" }]);
@@ -512,11 +513,15 @@ test("a new page can be created under a named parent", async () => {
   assert.equal(drafted.json().draft.parentId, parentId);
   assert.equal(drafted.json().draft.parentPath, "Monthly reports");
 
-  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: drafted.json().draft.id } });
-  assert.equal(applied.statusCode, 201);
+  // A brand new page cannot lose anything, so it is written without Proceed.
+  assert.equal(drafted.json().applied, true);
   const created = store.pages.find((page) => page.title === "Week 4 of November");
-  assert.ok(created);
+  assert.ok(created, "the page exists without a second call");
   assert.equal(created.parent_id, parentId);
+  assert.equal(drafted.json().page.id, created.id);
+
+  const again = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: drafted.json().draft.id } });
+  assert.equal(again.statusCode, 409, "nothing left to apply twice");
 });
 
 test("figures the moderator never typed are flagged", async () => {
@@ -1369,14 +1374,14 @@ test("a monthly summary is written from the weeks, not from their block counts",
   // A figure taken from a week is sourced, so it is not flagged.
   assert.deepEqual(drafted.json().draft.warnings, []);
 
-  // The summary becomes a page under the month, not a rewrite of it.
+  // The summary becomes a page under the month, not a rewrite of it — and a new
+  // page cannot lose anything, so it is already written.
   const draft = drafted.json().draft;
   assert.equal(draft.mode, "create");
   assert.equal(draft.parentId, december);
   assert.equal(draft.title, "December 2026 Summary");
+  assert.equal(drafted.json().applied, true);
 
-  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
-  assert.equal(applied.statusCode, 201);
   const summary = store.pages.find((page) => page.title === "December 2026 Summary");
   assert.ok(summary, "the summary page exists");
   assert.equal(summary.parent_id, december);
@@ -1586,4 +1591,158 @@ test("the whole report goes back to the model when it is moved to another page",
 
   assert.match(lastModelPrompt, /Paragraph 200: support and moderation detail for the week\./,
     "the last line of the report survives the history budget");
+});
+
+
+test("a named month and week that do not exist are created and saved", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPath: ["December 2026", "Week 1: December 1–7"],
+    title: "Week 1: December 1–7"
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets." }
+  });
+  assert.equal(drafted.statusCode, 200);
+  assert.deepEqual(drafted.json().draft.pathTitles, ["December 2026", "Week 1: December 1–7"]);
+  assert.equal(drafted.json().applied, true, "nothing can be lost, so it is written");
+
+  const month = store.pages.find((page) => page.title === "December 2026");
+  const week = store.pages.find((page) => page.title === "Week 1: December 1–7");
+  assert.ok(month, "the month page was created");
+  assert.ok(week, "the week page was created");
+  assert.equal(month.parent_id, null);
+  assert.equal(week.parent_id, month.id);
+  assert.match(JSON.stringify(week.content), /Handled 40 support ticket conversations/);
+});
+
+test("a week that already exists is reused, not created twice", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const december = await createPage(cookie, "December 2026", [], null);
+  const week1 = await createPage(cookie, "Week 1: December 1–7", [], december);
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPath: ["December 2026", "Week 1: December 1–7"],
+    title: "Week 1: December 1–7"
+  };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets." }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.deepEqual(drafted.json().draft.pathTitles, [], "nothing had to be created");
+  assert.equal(store.pages.filter((page) => page.title === "December 2026").length, 1);
+  assert.equal(store.pages.filter((page) => page.title === "Week 1: December 1–7").length, 1);
+  assert.match(JSON.stringify(store.pages.find((page) => page.id === week1).content), /Handled 40 support ticket conversations/);
+});
+
+test("a page that already has content still waits for Proceed", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const december = await createPage(cookie, "December 2026", [], null);
+  const week1 = await createPage(cookie, "Week 1: December 1–7", [
+    { type: "paragraph", text: "The report I wrote last time." }
+  ], december);
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPath: ["December 2026", "Week 1: December 1–7"],
+    title: "Week 1: December 1–7"
+  };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets." }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(drafted.json().applied, false, "replacing content needs the preview");
+  assert.equal(drafted.json().draft.pageId, week1);
+  assert.equal(drafted.json().draft.mode, "replace");
+  assert.match(JSON.stringify(store.pages.find((page) => page.id === week1).content), /last time/,
+    "the old report is still there");
+
+  const applied = await call(`${AI}&action=apply`, {
+    method: "POST",
+    cookie,
+    body: { draftId: drafted.json().draft.id }
+  });
+  assert.equal(applied.statusCode, 200);
+  assert.match(JSON.stringify(store.pages.find((page) => page.id === week1).content), /Handled 40 support ticket conversations/);
+});
+
+test("the assistant asks which month and week when the instruction names neither", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  nextModelReply = REPORT_REPLY;
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report. Handled 40 support tickets." }
+  });
+  assert.match(lastSystemPrompt, /If the instruction asks for a report but names no month and no week/);
+  assert.match(lastSystemPrompt, /Which month and week should this report go to\?/);
+});
+
+test("a path is only followed when the panel did not choose a page", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const pinned = await createPage(cookie, "Week 9: December 29–31", [], null);
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPath: ["December 2026", "Week 1: December 1–7"],
+    title: "Week 1: December 1–7"
+  };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets.", pageId: pinned }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  const draft = drafted.json().draft;
+  assert.equal(draft.pageId, pinned, "the page picked in the panel wins");
+  assert.equal(store.pages.some((page) => page.title === "December 2026"), false, "no month was created");
+});
+
+
+test("a number that cannot be traced keeps the draft waiting", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  nextModelReply = {
+    reply: "Wrote the week.",
+    mode: "create",
+    targetPath: ["December 2026", "Week 1: December 1–7"],
+    title: "Week 1: December 1–7",
+    blocks: [
+      { type: "paragraph", text: "Handled 40 support ticket conversations." },
+      { type: "paragraph", text: "Verified 2,099 wallets." }
+    ],
+    operations: [], summary: "Writes the week.", questions: []
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets." }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(drafted.json().applied, false, "2,099 is not in the instruction");
+  assert.match(drafted.json().draft.warnings.join(" "), /2099/);
+  assert.equal(store.pages.some((page) => page.title === "December 2026"), false, "nothing was written");
 });

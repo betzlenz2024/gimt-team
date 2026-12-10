@@ -471,10 +471,32 @@ page, so a report written into "Week 1: December 1–7" is never titled November
 Body text is Markdown — bullets, bold labels, links — because the published page
 renders it. Headings stay heading blocks so the outline and the tree still work.
 
+### Where a report goes
+
+The model addresses a month and a week by title:
+
+```json
+"targetPath": ["December 2026", "Week 1: December 1–7"]
+```
+
+Existing titles are reused (matched case-insensitively under the right parent),
+and the parts that do not exist yet are created on the way down, so a month page
+and its week page appear without anyone making them by hand.
+
+A draft is written **without** Proceed only when it cannot lose anything:
+
+| Case | What happens |
+|---|---|
+| New page, or a page that is still empty | Saved at once |
+| Replacing or patching a page that has content | Preview, then **Proceed** |
+| Any warning (a figure that cannot be traced) | Preview, then **Proceed** |
+
 "ilagay mo ito sa week 1 ng december" moves the report the assistant just wrote:
 the draft goes back to the model in full (up to 60,000 characters) and it is
-sent again as blocks for the named page. The move still needs **Proceed** —
-nothing is written to a page without the preview.
+sent again as blocks for the named page.
+
+Week numbers, dates and clock times are not treated as report figures, so
+"week 4 of november" is no longer demanded back from the draft as a metric.
 
 ### Limits
 

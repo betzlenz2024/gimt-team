@@ -129,8 +129,9 @@ function renderDraftPreview(value, turn) {
     ? `<div class="pg-ai-warn">${value.warnings.map((w) => escapeHtml(w)).join("<br>")}</div>`
     : "";
 
+  const pathTitles = Array.isArray(value.pathTitles) ? value.pathTitles.filter(Boolean) : [];
   const where = value.mode === "create"
-    ? `Create a new page${value.parentPath ? ` under “${escapeHtml(value.parentPath)}”` : ""}`
+    ? `Create ${pathTitles.length > 0 ? `“${pathTitles.map((title) => escapeHtml(title)).join("” → “")}”` : "a new page"}${value.parentPath ? ` under “${escapeHtml(value.parentPath)}”` : ""}`
     : value.mode === "patch"
       ? `Edit ${value.operations.length} line${value.operations.length === 1 ? "" : "s"} in “${escapeHtml(value.pagePath || value.pageTitle || "")}”`
       : value.mode === "append"
@@ -341,9 +342,21 @@ async function generate() {
       pushTurn({ kind: "questions", draft: { questions: data.questions || [] } });
     } else if (data.draft) {
       supersedePendingDrafts();
-      pushTurn({ kind: "draft", state: "pending", draft: data.draft });
+      // The server writes a draft that cannot lose anything straight away: a
+      // new page, or one that is still empty. Anything that would replace or
+      // patch existing content still waits for Proceed.
+      pushTurn({
+        kind: "draft",
+        state: data.applied ? "applied" : "pending",
+        draft: data.draft,
+        appliedTo: data.applied ? (data.page?.title || "") : ""
+      });
     } else if (!data.reply) {
       pushTurn({ kind: "error", message: "The assistant returned nothing. Try again." });
+    }
+    if (data.applied) {
+      await loadPages();
+      if (data.page?.id) await openPage(data.page.id);
     }
   } catch (error) {
     pushTurn({ kind: "error", message: error instanceof Error ? error.message : String(error) });
