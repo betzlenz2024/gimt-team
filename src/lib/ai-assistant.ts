@@ -667,7 +667,8 @@ export function buildAiUserPrompt(input: {
           "- one level-2 section per week, each with a \"Support: N ticket conversations.\" line and a \"Key Highlights:\" list",
           "- then level-2 Monthly Highlights and Challenges & Continuing Priorities",
           "- the month page link last, if one was given",
-          "- every figure taken from the week text you were shown, never invented"
+          "- every figure taken from the week text you were shown, never invented",
+          "- write the whole summary even when a week has no figure: say the figure is to be confirmed in that week"
         ].join("\n")
       : [
           "Before you answer, check the draft:",
@@ -675,7 +676,8 @@ export function buildAiUserPrompt(input: {
           "- section 5 holds the metrics table, then a Metric Definitions list, one line per metric, no numbers",
           "- section 7 is a numbered list of next-week focus",
           "- two to four sentences per section, prose in sections 1 to 4, no figures there",
-          "- a section with nothing to report gets one sentence saying so"
+          "- a section with nothing to report gets one sentence saying so",
+          "- write all ten even when a figure is missing: say it is to be confirmed in that section, and ask a question only when the report cannot be written at all"
         ].join("\n");
 
   const heading = input.pinnedPath
@@ -795,7 +797,15 @@ export function parseAiDraftPayload(raw: string): AiDraftPayload {
   const mode = modes.includes(candidate.mode as AiDraftMode) ? (candidate.mode as AiDraftMode) : "replace";
 
   const questions = Array.isArray(candidate.questions)
-    ? candidate.questions.map((value) => asString(value, 300)).filter(Boolean).slice(0, MAX_QUESTIONS)
+    ? candidate.questions
+      .map((value) =>
+        typeof value === "string"
+          ? asString(value, 300)
+          : asString((value as Record<string, unknown> | null)?.text, 300)
+            || asString((value as Record<string, unknown> | null)?.question, 300)
+      )
+      .filter(Boolean)
+      .slice(0, MAX_QUESTIONS)
     : [];
 
   return {
