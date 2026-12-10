@@ -21,6 +21,7 @@ import { getSupabase, type Page, type PageBlock, type SupabaseRestClient } from 
 import {
   AI_DRAFT_TTL_SECONDS,
   AI_MAX_INSTRUCTION_LENGTH,
+  findPageNamedIn,
   AiAssistantError,
   findUnknownBlockIds,
   findUnusedNumbers,
@@ -746,6 +747,19 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       return;
     }
 
+    // "did you read the report of november week 1?" is a question about that
+    // page. The model only had the tree, so it answered yes from the title and
+    // then wrote a thin report from nothing. Put the page it names in front of
+    // it, as a read-only reference.
+    let readPage = shapePage;
+    if (!readPage && /\b(?:did you|do you|have you|nabasa|binasa|read)\b/i.test(instruction)) {
+      const named = findPageNamedIn(instruction, owned);
+      if (named && named.id !== page?.id) {
+        readPage = await getPageById(db, named.id);
+        if (readPage) referencePath = pathOf(readPage.id);
+      }
+    }
+
     let payload;
     try {
       payload = await requestAiDraft({
@@ -753,14 +767,14 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         page,
         candidates,
         openPageId: outlinedPageId,
-        referencePage: shapePage,
+        referencePage: readPage,
         referencePath,
         // The tree does not always have week pages to copy: a month whose weeks
         // are blocks inside one page has nothing to read, so the house example
         // is what keeps the report from collapsing to a sentence per section.
         // Never on a greeting: the example is a report, and a report is not the
         // answer to "good evening".
-        exampleReport: conversationOnly || shapePage ? null : REPORT_EXAMPLE,
+        exampleReport: conversationOnly || readPage ? null : REPORT_EXAMPLE,
         conversationOnly,
         pageOutline,
         subpageText,
