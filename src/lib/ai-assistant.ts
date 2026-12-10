@@ -69,7 +69,9 @@ const MAX_TARGET_PATH_TITLE = 120;
  * would double the wall time and blow that budget, so there is exactly one
  * attempt: the client waits 120s and always hears back from the server.
  */
-const DEFAULT_AI_REQUEST_TIMEOUT_MS = 50000;
+// The Vercel function this runs in is capped at 60 seconds (vercel.json), so a
+// longer client timeout only replaces our message with the platform's 504.
+const DEFAULT_AI_REQUEST_TIMEOUT_MS = 55000;
 
 function aiRequestTimeoutMs(): number {
   const configured = Number(process.env.AI_REQUEST_TIMEOUT_MS);
@@ -238,6 +240,13 @@ export interface AiTreePage {
 }
 
 const WEEK_TITLE_PATTERN = /^\s*week\s*(\d{1,2})\b/i;
+
+/** "kopyahin mo yung report ko sa week 1" — reproduce the page, do not rewrite it. */
+export function wantsCopy(instruction: string): boolean {
+  return /\bkopyahin\b|\bkopya\b|\bcopy\b[^\n]{0,40}\b(?:report|page|week|month)\b|\bduplicate\b|\bsame (?:report|page|content)\b/i.test(
+    instruction
+  );
+}
 
 /** "monthly report", "buwanang report", "summary ng november" — rules 14 and 15. */
 export function wantsMonthlySummary(instruction: string): boolean {
@@ -659,7 +668,14 @@ export function buildAiUserPrompt(input: {
   // five of ten sections came back without it.
   const checklist = input.conversationOnly
     ? ""
-    : wantsMonthlySummary(input.instruction)
+    : wantsCopy(input.instruction)
+      ? [
+          "Before you answer, check the draft:",
+          "- this is a copy: the reference page's headings, paragraphs, figures and links are reproduced as they are written there",
+          "- nothing added, nothing reworded, no section the reference does not have, no figure that is not in it",
+          "- the title is the reference page's title"
+        ].join("\n")
+      : wantsMonthlySummary(input.instruction)
       ? [
           "Before you answer, check the draft:",
           "- one level-1 heading with the report title",
@@ -1221,11 +1237,17 @@ export async function requestAiDraft(input: AiDraftInput): Promise<AiDraftPayloa
     if (missing.length === 0) break;
 
     const done = written.length > 0 ? `Sections already written: ${written.join(", ")}.` : "";
-    const extra = [
-      `Continue the same report. ${done}`,
-      `Write only sections ${missing.join(", ")} now, in the same JSON shape, starting with the heading "${missing[0]}. " and the section title the rules give it.`,
-      "Do not repeat a section that is already written, do not restate the metrics table, keep the same voice."
-    ].join("\n");
+    const extra = wantsCopy(input.instruction)
+      ? [
+          `Continue the same copy. ${done}`,
+          `Copy sections ${missing.join(", ")} from the reference exactly as they are written there: the same headings, the same sentences, the same figures.`,
+          "Change nothing and add nothing that the reference does not have."
+        ].join("\n")
+      : [
+          `Continue the same report. ${done}`,
+          `Write only sections ${missing.join(", ")} now, in the same JSON shape, starting with the heading "${missing[0]}. " and the section title the rules give it.`,
+          "Do not repeat a section that is already written, do not restate the metrics table, keep the same voice."
+        ].join("\n");
 
     const rest = await requestOnce(input, extra);
     const fresh = rest.blocks.filter((block) => {

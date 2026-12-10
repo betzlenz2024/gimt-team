@@ -116,6 +116,22 @@ const invented = headings.filter((heading) => /^Week/i.test(heading) && !weeks.s
 console.log(`week headings=${JSON.stringify(headings)}`);
 console.log(`invented week titles=${invented.length === 0 ? "none" : JSON.stringify(invented)}`);
 
+// E: "kopyahin" — the page must come back as it is, not rewritten.
+{
+  const weekOne = { id: "w1", title: "November 1–7, 2026 | Week 1", content: blocksOf(NOVEMBER) };
+  const copied = await requestAiDraft({
+    ...base,
+    instruction: "kopyahin mo yung report ko sa week 1 na nasa month of november",
+    referencePage: weekOne,
+    referencePath: "November 2026 / Week 1"
+  });
+  measure("E copy week 1", copied);
+  const text = copied.blocks.map((block) => (block.type === "table" ? "" : block.text ?? "")).join(" ");
+  const sourceFigures = (NOVEMBER.match(/\b\d{2,}\b/g) ?? []).filter((value) => value.length >= 2);
+  const kept = sourceFigures.filter((figure) => text.includes(figure));
+  console.log(`source figures=${sourceFigures.length} kept=${kept.length} title=${JSON.stringify(copied.title)}`);
+}
+
 // The raw reply, to tell a model that stopped from a parser that dropped blocks.
 {
   const user = buildAiUserPrompt({ instruction: INSTRUCTION, page: null, candidates: [], openPageId: null, history: [] });
