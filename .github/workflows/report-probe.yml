@@ -13,6 +13,9 @@ jobs:
       - run: npm run build:test
       - name: Three real generations
         env:
+          # A ten-section report is three calls, and the slowest of them has taken
+          # over 50 seconds.
+          AI_REQUEST_TIMEOUT_MS: "150000"
           # GitHub secret names are case sensitive, so every spelling a person
           # might have typed is tried. Variables are tried too: a key saved as a
           # variable still reaches this job, just not as a secret.
