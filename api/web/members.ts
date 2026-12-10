@@ -28,6 +28,7 @@ import {
   isAiConfigured,
   countContentBlocks,
   pageOutlineText,
+  prioritiseOutlineRows,
   pagePlainText,
   normaliseHistory,
   requestAiDraft,
@@ -607,7 +608,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // months still have no report" is a question about the structure, and the
     // model can only answer it if it can see the structure.
     const OUTLINE_MAX_PAGES = 150;
-    const outlineRows = summaries.slice(0, OUTLINE_MAX_PAGES);
+    const outlineRows = prioritiseOutlineRows(summaries, outlinedPageId, OUTLINE_MAX_PAGES);
     const contents = await listPageContents(db, outlineRows.map((row) => row.id));
     const blocksById = new Map(contents.map((row) => [row.id, countContentBlocks(row.content ?? [])]));
     const pageOutline = pageOutlineText(

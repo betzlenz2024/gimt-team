@@ -25,6 +25,8 @@ let modelReplies = [];
 let finishReasonOverride = null;
 let modelCalls = 0;
 let lastModelPrompt = "";
+/** The system message: the rules, which are not part of the user prompt. */
+let lastSystemPrompt = "";
 /** Every prompt sent during the test, in order: the second pass sends a second one. */
 let modelPrompts = [];
 
@@ -71,6 +73,7 @@ globalThis.fetch = async (input, init = {}) => {
     modelCalls += 1;
     const body = JSON.parse(init.body);
     lastModelPrompt = body.messages?.[1]?.content ?? "";
+    lastSystemPrompt = body.messages?.[0]?.content ?? "";
     modelPrompts.push(lastModelPrompt);
     const reply = modelReplies.length > 0 ? modelReplies.shift() : nextModelReply;
     if (!reply) return jsonResponse({ error: "no reply queued" }, 500);
@@ -174,6 +177,7 @@ const reset = () => {
   modelReplies = [];
   finishReasonOverride = null;
   lastModelPrompt = "";
+  lastSystemPrompt = "";
   modelPrompts = [];
 };
 
@@ -1026,7 +1030,7 @@ test("the model's own earlier words are not a source of figures", async () => {
 
 // --- the tree the model is given -------------------------------------------
 
-const { countContentBlocks, pageOutlineText } = await import("../.test-build/src/lib/ai-assistant.js");
+const { countContentBlocks, pageOutlineText, prioritiseOutlineRows } = await import("../.test-build/src/lib/ai-assistant.js");
 
 test("a page counts as empty when it holds nothing but links", () => {
   assert.equal(countContentBlocks([]), 0);
@@ -1054,9 +1058,9 @@ test("the outline is indented, marks empty pages, and names other owners", () =>
     { id: "junw1", parentId: "jun", title: "Week 1", blockCount: 0, ownerName: "Nena" }
   ]);
 
-  assert.match(text, /^- Moderation Reports \[1 block, 2 subpages, open now\]$/m);
+  assert.match(text, /^- Moderation Reports \[1 block, 2 subpages, 4 blocks including subpages, open now\]$/m);
   assert.match(text, /^ {2}- May 2026 \[3 blocks\]$/m);
-  assert.match(text, /^ {2}- June 2026 \[no text of its own, 1 subpage\]$/m);
+  assert.match(text, /^ {2}- June 2026 \[no text of its own, 1 subpage, nothing written anywhere\]$/m);
   assert.match(text, /^ {4}- Week 1 \[empty, created by Nena\]$/m);
 });
 
@@ -1093,7 +1097,7 @@ test("the model is shown the months that have no report yet", async () => {
   assert.equal(answered.statusCode, 200);
   assert.equal(answered.json().reply, "June 2026 and July 2026 have no report yet.");
   assert.match(lastModelPrompt, /The whole team tree/);
-  assert.match(lastModelPrompt, /^- Moderation Reports \[1 block, 3 subpages, open now\]$/m);
+  assert.match(lastModelPrompt, /^- Moderation Reports \[1 block, 3 subpages, 2 blocks including subpages, open now\]$/m);
   assert.match(lastModelPrompt, /^ {2}- May 2026 \[1 block\]$/m);
   assert.match(lastModelPrompt, /^ {2}- June 2026 \[empty\]$/m);
   assert.match(lastModelPrompt, /^ {2}- July 2026 \[empty\]$/m);
@@ -1113,4 +1117,58 @@ test("the tree does not leak who owns a page you created", async () => {
   });
 
   assert.doesNotMatch(lastModelPrompt, /created by Betz/, "your own pages are not labelled with your name");
+});
+
+test("a month whose weeks are written is never marked as having nothing", () => {
+  const text = pageOutlineText([
+    { id: "root", parentId: null, title: "Reports", blockCount: 1 },
+    { id: "may", parentId: "root", title: "May 2026", blockCount: 0 },
+    { id: "may1", parentId: "may", title: "Week 1", blockCount: 3 },
+    { id: "may2", parentId: "may", title: "Week 2", blockCount: 3 },
+    { id: "aug", parentId: "root", title: "August 2026", blockCount: 0 },
+    { id: "aug1", parentId: "aug", title: "Week 1", blockCount: 3 },
+    { id: "sep", parentId: "root", title: "September 2026", blockCount: 0 },
+    { id: "sep1", parentId: "sep", title: "Week 1", blockCount: 0 }
+  ]);
+
+  assert.match(text, /^ {2}- May 2026 \[no text of its own, 2 subpages, 6 blocks including subpages\]$/m);
+  assert.match(text, /^ {2}- August 2026 \[no text of its own, 1 subpage, 3 blocks including subpages\]$/m);
+  assert.match(text, /^ {2}- September 2026 \[no text of its own, 1 subpage, nothing written anywhere\]$/m);
+  assert.doesNotMatch(text, /May 2026 \[empty/, "May has two written weeks, so it is not empty");
+  assert.doesNotMatch(text, /August 2026 \[empty/, "August has a written week, so it is not empty");
+});
+
+test("the prompt tells the model that a month with written weeks has a report", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const root = await createPage(cookie, "Reports", [{ type: "paragraph", text: "Each month contains weekly reports." }]);
+  const august = await createPage(cookie, "August 2026", [], root);
+  await createPage(cookie, "Week 1", [{ type: "paragraph", text: "Handled 40 support tickets." }], august);
+  await createPage(cookie, "Week 2", [{ type: "paragraph", text: "Handled 30 support tickets." }], august);
+
+  nextModelReply = { reply: "August 2026 has a report: 2 blocks across 2 weeks.", mode: "replace", blocks: [], operations: [], summary: "", questions: [] };
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "alin ang wala pang report?", openPageId: root }
+  });
+
+  assert.match(lastModelPrompt, /^ {2}- August 2026 \[no text of its own, 2 subpages, 2 blocks including subpages\]$/m);
+  assert.match(lastSystemPrompt, /A page has a report when it, or any page under it, has blocks/);
+  assert.match(lastSystemPrompt, /A correction is never answered with "questions"/);
+});
+
+test("a cut tree keeps the pages under the one that is open", () => {
+  const rows = [
+    { id: "old", parent_id: null },
+    { id: "root", parent_id: null },
+    { id: "aug", parent_id: "root" },
+    { id: "aug1", parent_id: "aug" },
+    { id: "other", parent_id: null }
+  ];
+  const picked = prioritiseOutlineRows(rows, "root", 3).map((row) => row.id);
+  assert.deepEqual(picked, ["root", "aug", "aug1"], "the open page and its weeks come first");
+
+  const all = prioritiseOutlineRows(rows, null, 10).map((row) => row.id);
+  assert.deepEqual(all, ["old", "root", "aug", "aug1", "other"], "no root keeps the given order");
 });
