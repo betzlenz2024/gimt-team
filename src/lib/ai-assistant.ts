@@ -180,6 +180,7 @@ export function buildAiUserPrompt(input: {
   page: Page | null;
   candidates: PageCandidate[];
   openPageId: string | null;
+  pinnedPath?: string | null;
 }): string {
   const outline = pageBlockOutline(input.page);
   const candidates = input.candidates.length
@@ -188,18 +189,23 @@ export function buildAiUserPrompt(input: {
         .join("\n")
     : "- (none)";
 
+  const heading = input.pinnedPath
+    ? `You are writing into: ${input.pinnedPath}`
+    : input.page
+      ? `Blocks of the page you were shown (${input.page.title}):`
+      : 'No page is open, so you cannot patch. Use "replace" or "append" on one of the listed pages, or "create".';
+
   return [
     "Pages you can write to:",
     candidates,
     "",
-    input.page
-      ? `Blocks of the page you were shown (${input.page.title}):`
-      : 'No page is open, so you cannot patch. Use "replace" or "append" on one of the listed pages, or "create".',
+    heading,
     outline || "(empty page)",
     "",
+    input.pinnedPath ? 'Write into that page: "patch" if the instruction changes specific lines, "append" for a new section, "replace" to rewrite it.' : "",
     "Instruction:",
     input.instruction.trim()
-  ].join("\n");
+  ].filter((line) => line !== "").join("\n");
 }
 
 function stripCodeFences(raw: string): string {
@@ -323,12 +329,25 @@ export function resolveDraftTarget(
     ? payload.newPageParentId
     : null;
 
+  // A choice made in the panel is final. "create" becomes a replace because the
+  // page the moderator pointed at already exists.
+  if (options.explicitPageId) {
+    const pageId = options.explicitPageId;
+    const mode: AiDraftMode =
+      payload.mode === "patch" && pageId === options.outlinedPageId
+        ? "patch"
+        : payload.mode === "patch" || payload.mode === "create"
+          ? "replace"
+          : payload.mode;
+    return { pageId, parentId: null, mode };
+  }
+
   if (payload.mode === "create") {
     return { pageId: null, parentId: allowedParent, mode: "create" };
   }
 
-  const pageId = options.explicitPageId
-    ?? (payload.targetPageId && options.allowedPageIds.has(payload.targetPageId) ? payload.targetPageId : null)
+  const pageId =
+    (payload.targetPageId && options.allowedPageIds.has(payload.targetPageId) ? payload.targetPageId : null)
     ?? (options.openPageId && options.allowedPageIds.has(options.openPageId) ? options.openPageId : null);
 
   if (!pageId) {
@@ -345,6 +364,17 @@ export function resolveDraftTarget(
 
 const NUMBER_PATTERN = /\d[\d,]*(?:\.\d+)?/g;
 const URL_PATTERN = /https?:\/\/\S+/gi;
+/** A contract address is a wall of digits that must not whitelist anything. */
+const HEX_ADDRESS_PATTERN = /0x[0-9a-fA-F]{16,}/g;
+
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
+  eighteen: 18, nineteen: 19
+};
+const TENS_WORDS: Record<string, number> = {
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90
+};
 
 function normaliseNumber(value: string): string {
   const stripped = value.replace(/,/g, "");
@@ -352,10 +382,38 @@ function normaliseNumber(value: string): string {
   return Number.isFinite(asNumber) ? String(asNumber) : stripped;
 }
 
+/**
+ * Figures written as digits. Query strings count — `?from=2026-11-23` really does
+ * put 2026, 11 and 23 in the instruction, and a report citing that period is not
+ * inventing them. A contract address does not count: it would whitelist dozens
+ * of unrelated numbers.
+ */
 export function collectNumbers(text: string): Set<string> {
-  const withoutUrls = text.replace(URL_PATTERN, " ");
+  const withoutAddresses = text.replace(HEX_ADDRESS_PATTERN, " ");
   const found = new Set<string>();
-  for (const match of withoutUrls.match(NUMBER_PATTERN) ?? []) found.add(normaliseNumber(match));
+  for (const match of withoutAddresses.match(NUMBER_PATTERN) ?? []) found.add(normaliseNumber(match));
+  return found;
+}
+
+/** Figures written as words, so "two reported issues" still counts as a 2. */
+export function collectNumberWords(text: string): Set<string> {
+  const words = text.toLowerCase().replace(/[^a-z\s-]/g, " ").split(/[\s-]+/).filter(Boolean);
+  const found = new Set<string>();
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    const tens = TENS_WORDS[word];
+    if (tens) {
+      const next = NUMBER_WORDS[words[index + 1]];
+      if (next && next < 10) {
+        found.add(String(tens + next));
+        index += 1;
+      } else {
+        found.add(String(tens));
+      }
+      continue;
+    }
+    if (NUMBER_WORDS[word]) found.add(String(NUMBER_WORDS[word]));
+  }
   return found;
 }
 
@@ -404,6 +462,41 @@ export function findUnverifiedNumbers(
   return [`These figures are not in your instruction: ${shown}${more}. Check them before applying.`];
 }
 
+/**
+ * The other direction: figures the moderator gave that the draft never uses.
+ * A report that quietly drops "49 participants" reads as complete and is not,
+ * and no check of what the draft *added* will catch that.
+ *
+ * Only what the moderator typed is required. Figures that live inside a
+ * reference URL may be cited, but leaving them out is not an omission.
+ */
+export function findUnusedNumbers(
+  instruction: string,
+  blocks: PageBlock[],
+  operations: BlockOperation[]
+): string[] {
+  const required = collectNumbers(instruction.replace(URL_PATTERN, " "));
+  if (required.size === 0) return [];
+
+  const texts: string[] = [];
+  blockTextForNumbers(blocks, texts);
+  for (const operation of operations) {
+    if (operation.op === "update") texts.push(operation.text);
+    if (operation.op === "insert_after") blockTextForNumbers(operation.blocks, texts);
+  }
+  const written = texts.join("\n");
+  const used = collectNumbers(written);
+  for (const value of collectNumberWords(written)) used.add(value);
+
+  const missing = [...required].filter((value) => !used.has(value));
+  if (missing.length === 0) return [];
+  const shown = missing.slice(0, 8).join(", ");
+  const more = missing.length > 8 ? ` and ${missing.length - 8} more` : "";
+  return [
+    `Figures from your instruction that this draft does not use: ${shown}${more}. Add them, or check whether something was dropped.`
+  ];
+}
+
 /** Operations whose target block is not on the page, so the moderator can see them dropped. */
 export function findUnknownBlockIds(operations: BlockOperation[], blocks: PageBlock[]): string[] {
   const known = blockIds(blocks);
@@ -415,7 +508,7 @@ export function findUnknownBlockIds(operations: BlockOperation[], blocks: PageBl
 }
 
 type ChatCompletionResponse = {
-  choices?: Array<{ message?: { content?: string } }>;
+  choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
 };
 
 export async function requestAiDraft(input: {
@@ -423,6 +516,7 @@ export async function requestAiDraft(input: {
   page: Page | null;
   candidates: PageCandidate[];
   openPageId: string | null;
+  pinnedPath?: string | null;
 }): Promise<AiDraftPayload> {
   const apiKey = getAiApiKey();
   if (!apiKey) throw new AiAssistantError("The report assistant is not configured.");
@@ -463,6 +557,13 @@ export async function requestAiDraft(input: {
   }
 
   const data = (await response.json().catch(() => null)) as ChatCompletionResponse | null;
+  // A report cut off at the token limit parses as valid JSON only by accident.
+  // Better to say so than to store half a report that looks finished.
+  if (data?.choices?.[0]?.finish_reason === "length") {
+    throw new AiAssistantError(
+      "The reply was cut off before the report was finished. Ask for fewer sections, or write it in two drafts."
+    );
+  }
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== "string" || !content.trim()) {
     throw new AiAssistantError("The assistant returned an empty reply.");

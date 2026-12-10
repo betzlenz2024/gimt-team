@@ -373,12 +373,16 @@ one ("create a week 4 report under Monthly reports") and it creates it under the
 parent you named. The **Write into** picker overrides that when you want to be
 explicit — "Auto" leaves the choice to the instruction.
 
+A page the instruction names but that is not open gets a **second pass**: the
+model is shown that page's blocks and asked again, so it can patch lines it could
+not see and cannot replace a page blind.
+
 It can also edit what is already on a page. If the instruction changes specific
 lines, the draft is a **patch**: a list of `update`, `delete` and `insert_after`
 operations against block ids from the page it was shown, previewed as
 before/after lines. Otherwise the draft replaces the page or appends a section to
-it. A patch is only possible on the page whose blocks the model was given, so a
-draft aimed at a different page always carries complete content.
+it. A patch needs the page's block ids, which is why a named page that is not
+open is loaded first — a patch is never guessed at.
 
 It is **two-step by design**:
 
@@ -403,10 +407,16 @@ Other rules worth knowing:
   draft is needed, because the block ids it edits may now point somewhere else.
   An operation naming a block that is not on the page is dropped from the
   preview with a warning rather than guessed at.
-- **Figures are checked.** Every number in the draft must already appear in the
-  instruction or on the page. Anything else is returned as a warning in the
-  preview — the model is told never to invent numbers, and this is the check
-  that catches it when it does.
+- **Figures are checked both ways.** Every number in the draft must already
+  appear in the instruction or on the page, or it is flagged as invented. And
+  every figure the moderator typed must appear in a draft that is meant to be the
+  whole page, or it is flagged as dropped — a report that quietly leaves out
+  "49 participants" reads as complete and is not. Figures written as words
+  ("forty", "two") count, query strings in a reference link count, and the digits
+  inside a contract address do not.
+- **A cut-off reply is an error.** If the model hits its output limit the request
+  fails with a message asking for fewer sections, rather than storing half a
+  report that looks finished.
 - **Missing detail is asked for, not guessed.** If the model needs a figure it
   does not have, it returns questions and no draft is stored.
 - **Output goes through the same sanitiser** as a manual save

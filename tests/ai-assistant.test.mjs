@@ -21,6 +21,8 @@ let store = {};
 let idSeq = 0;
 /** What the stubbed model replies with on the next call. */
 let nextModelReply = null;
+let modelReplies = [];
+let finishReasonOverride = null;
 let modelCalls = 0;
 let lastModelPrompt = "";
 
@@ -67,9 +69,13 @@ globalThis.fetch = async (input, init = {}) => {
     modelCalls += 1;
     const body = JSON.parse(init.body);
     lastModelPrompt = body.messages?.[1]?.content ?? "";
-    if (!nextModelReply) return jsonResponse({ error: "no reply queued" }, 500);
-    const content = typeof nextModelReply === "string" ? nextModelReply : JSON.stringify(nextModelReply);
-    return jsonResponse({ choices: [{ message: { content } }] }, 200);
+    const reply = modelReplies.length > 0 ? modelReplies.shift() : nextModelReply;
+    if (!reply) return jsonResponse({ error: "no reply queued" }, 500);
+    const content = typeof reply === "string" ? reply : JSON.stringify(reply);
+    return jsonResponse(
+      { choices: [{ message: { content }, finish_reason: finishReasonOverride ?? "stop" }] },
+      200
+    );
   }
 
   const table = url.pathname.replace("/rest/v1/", "");
@@ -157,7 +163,15 @@ async function sessionCookie(memberId, memberName) {
 
 const AI = "/api/web/members?resource=ai";
 const PAGES = "/api/web/members?resource=pages";
-const reset = () => { store = {}; idSeq = 0; modelCalls = 0; nextModelReply = null; lastModelPrompt = ""; };
+const reset = () => {
+  store = {};
+  idSeq = 0;
+  modelCalls = 0;
+  nextModelReply = null;
+  modelReplies = [];
+  finishReasonOverride = null;
+  lastModelPrompt = "";
+};
 
 const REPORT_REPLY = {
   mode: "replace",
@@ -173,11 +187,11 @@ const REPORT_REPLY = {
   ]
 };
 
-async function createPage(cookie, title, content) {
+async function createPage(cookie, title, content, parentId = null) {
   const created = await call(`${PAGES}&action=create`, {
     method: "POST",
     cookie,
-    body: { title, content }
+    body: { title, content, parentId }
   });
   return created.json().page.id;
 }
@@ -606,4 +620,169 @@ test("drafting is refused when no API key is configured", async () => {
   } finally {
     process.env.OPENAI_API_KEY = saved;
   }
+});
+
+test("a figure the moderator gave but the draft dropped is reported", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    blocks: [
+      { type: "heading", level: 2, text: "November Week 4" },
+      { type: "paragraph", text: "Handled 40 support ticket conversations." }
+    ]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction:
+        "Week 4 report. Handled 40 support tickets. We had 49 participants from the treasury vault."
+    }
+  });
+
+  const warnings = drafted.json().draft.warnings.join(" ");
+  assert.match(warnings, /does not use: 49/, "the dropped figure is named");
+  assert.doesNotMatch(warnings, /does not use: 40/, "a figure the draft did use is not named");
+});
+
+test("a figure written as a word still counts as used", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    blocks: [{ type: "paragraph", text: "Handled forty support ticket conversations. Two bug reports." }]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Handled 40 support tickets. 2 bug reports." }
+  });
+
+  assert.deepEqual(drafted.json().draft.warnings, [], "no warning for figures written as words");
+});
+
+test("figures in a reference link are citable, a contract address is not", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    blocks: [
+      { type: "paragraph", text: "Week 4. Period 2026-11-23 to 2026-11-30. Contract balance 83776." }
+    ]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction:
+        "Report for week 4. Reference: https://gimtteam.vercel.app/?member=betz&from=2026-11-23&to=2026-11-30 " +
+        "Contract: https://celoscan.io/address/0x4C0D1F17E83776Aa696848B870444e54Ec3A2203"
+    }
+  });
+
+  const warnings = drafted.json().draft.warnings.join(" ");
+  assert.match(warnings, /83776/, "a figure lifted out of an address is still invented");
+  assert.doesNotMatch(warnings, /2026/, "the period quoted from the reference link is not invented");
+});
+
+test("a page the model names is loaded before anything is written into it", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const december = await createPage(cookie, "December 2026", []);
+  const week1 = await createPage(
+    cookie,
+    "Week 1",
+    [
+      { type: "paragraph", text: "Old summary line." },
+      { type: "paragraph", text: "Stale line to drop." }
+    ],
+    december
+  );
+
+  const stored = store.pages.find((row) => row.id === week1);
+  const [summaryBlock] = stored.content;
+
+  modelReplies = [
+    // First pass: the model only knows titles, and names the page it wants.
+    { ...REPORT_REPLY, targetPageId: week1 },
+    // Second pass: it has been given that page, so it can edit one line.
+    {
+      mode: "patch",
+      targetPageId: week1,
+      newPageParentId: null,
+      title: null,
+      summary: "Rewrites the summary line.",
+      questions: [],
+      blocks: [],
+      operations: [{ op: "update", id: summaryBlock.id, text: "Handled 40 support tickets." }]
+    }
+  ];
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Update the summary line in Week 1. Handled 40 support tickets." }
+  });
+
+  const draft = drafted.json().draft;
+  assert.equal(modelCalls, 2, "one call to choose the page, one to write into it");
+  assert.equal(draft.pageId, week1);
+  assert.equal(draft.mode, "patch", "the draft can patch because the page was loaded");
+  assert.equal(draft.pagePath, "December 2026 / Week 1");
+  assert.match(lastModelPrompt, /You are writing into: December 2026 \/ Week 1/);
+  assert.match(lastModelPrompt, new RegExp(summaryBlock.id), "the page's own block ids are in the prompt");
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
+  assert.equal(applied.statusCode, 200);
+  const written = store.pages.find((row) => row.id === week1);
+  assert.equal(written.content[0].text, "Handled 40 support tickets.");
+  assert.equal(written.content[1].text, "Stale line to drop.", "the line it was not asked to touch survives");
+});
+
+test("picking a page in the panel is final even when the model wants a new one", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const target = await createPage(cookie, "Week 1", [{ type: "paragraph", text: "old" }]);
+
+  nextModelReply = { ...REPORT_REPLY, mode: "create", title: "Week 5" };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Write the report. Handled 40 support tickets.", pageId: target }
+  });
+
+  const draft = drafted.json().draft;
+  assert.equal(draft.pageId, target, "the picked page wins");
+  assert.equal(draft.mode, "replace", "an existing page cannot be created again");
+
+  const before = store.pages.length;
+  await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
+  assert.equal(store.pages.length, before, "no stray page is created");
+});
+
+test("a reply that was cut off is an error, not a half report", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  await createPage(cookie, "Week 1", [{ type: "paragraph", text: "old" }]);
+
+  finishReasonOverride = "length";
+  nextModelReply = REPORT_REPLY;
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Write the long report. Handled 40 support tickets." }
+  });
+
+  assert.equal(drafted.statusCode, 502);
+  assert.match(drafted.json().error, /cut off/);
+  assert.equal((store.ai_drafts ?? []).length, 0, "nothing is stored for a truncated reply");
 });

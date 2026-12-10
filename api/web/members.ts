@@ -19,8 +19,9 @@ import {
   AI_DRAFT_TTL_SECONDS,
   AI_MAX_INSTRUCTION_LENGTH,
   AiAssistantError,
-  findUnverifiedNumbers,
   findUnknownBlockIds,
+  findUnusedNumbers,
+  findUnverifiedNumbers,
   getAiModel,
   isAiAdmin,
   isAiConfigured,
@@ -600,7 +601,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       throw error;
     }
 
-    const target = resolveDraftTarget(payload, {
+    let target = resolveDraftTarget(payload, {
       explicitPageId,
       openPageId: outlinedPageId,
       outlinedPageId,
@@ -615,6 +616,32 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     if (target.pageId && !targetPage) {
       sendJson(response, 404, { ok: false, error: "The target page no longer exists." });
       return;
+    }
+
+    // Second pass. The model named a page it was not shown, so it has no idea
+    // what is already on it: it cannot patch it, and a "replace" would erase
+    // work it never saw. Ask again with that page's blocks in front of it.
+    if (targetPage && target.pageId !== outlinedPageId) {
+      const pinnedPath = pathOf(targetPage.id);
+      try {
+        payload = await requestAiDraft({
+          instruction,
+          page: targetPage,
+          candidates,
+          openPageId: targetPage.id,
+          pinnedPath
+        });
+        target = resolveDraftTarget(payload, {
+          explicitPageId: targetPage.id,
+          openPageId: targetPage.id,
+          outlinedPageId: targetPage.id,
+          allowedPageIds
+        });
+      } catch (error) {
+        // The first reply is still a usable draft for that page, so a failed
+        // second pass degrades the result instead of losing it.
+        if (!(error instanceof AiAssistantError)) throw error;
+      }
     }
 
     if (payload.questions.length > 0 || (target.mode !== "patch" && payload.blocks.length === 0)) {
@@ -655,6 +682,13 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         `${instruction}\n${pagePlainText(page)}\n${pagePlainText(targetPage)}`
       )
     );
+
+    // Only meaningful when the draft is the whole document. An append or a
+    // patch carries one section on purpose, so "you did not use 2,099" would be
+    // noise there rather than a finding.
+    if (target.mode === "create" || target.mode === "replace") {
+      warnings.push(...findUnusedNumbers(instruction, payload.blocks, operations));
+    }
 
     const row = await createAiDraft(db, {
       memberId: session.memberId,
