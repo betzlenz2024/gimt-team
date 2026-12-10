@@ -24,7 +24,12 @@ export type AiDraftPayload = {
   operations: BlockOperation[];
   summary: string;
   questions: string[];
+  /** Plain answer to the moderator. Every turn has one; only writing turns have blocks. */
+  reply: string;
 };
+
+/** One turn of the on-screen conversation, replayed to the model by the client. */
+export type AiChatMessage = { role: "user" | "assistant"; content: string };
 
 /** A page the moderator may write to, offered to the model by id. */
 export type PageCandidate = { id: string; title: string; path: string };
@@ -36,6 +41,9 @@ export class AiAssistantError extends Error {}
 /** Drafts are single-use and short-lived: a stale preview must not be applied. */
 export const AI_DRAFT_TTL_SECONDS = 3600;
 export const AI_MAX_INSTRUCTION_LENGTH = 6000;
+export const AI_MAX_HISTORY_MESSAGES = 12;
+export const AI_MAX_HISTORY_CHARS = 2000;
+export const AI_MAX_REPLY_LENGTH = 2000;
 
 const DEFAULT_MODEL = "gpt-4o-mini";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
@@ -57,6 +65,26 @@ export function isAiConfigured(): boolean {
 
 export function getAiModel(): string {
   return optionalEnv("AI_MODEL") || DEFAULT_MODEL;
+}
+
+/**
+ * The client replays the on-screen conversation, so the server treats it as
+ * untrusted: only user/assistant turns, clipped per message, recent tail only.
+ * A client cannot inject a system message this way.
+ */
+export function normaliseHistory(raw: unknown): AiChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const kept: AiChatMessage[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const { role, content } = entry as Record<string, unknown>;
+    if (role !== "user" && role !== "assistant") continue;
+    if (typeof content !== "string") continue;
+    const text = content.trim().slice(0, AI_MAX_HISTORY_CHARS);
+    if (!text) continue;
+    kept.push({ role, content: text });
+  }
+  return kept.slice(-AI_MAX_HISTORY_MESSAGES);
 }
 
 function getAiBaseUrl(): string {
@@ -88,7 +116,7 @@ export function buildAiSystemPrompt(): string {
     "Return ONLY a JSON object. No markdown, no code fences, no commentary.",
     "",
     "Schema:",
-    '{"mode":"create|replace|append|patch","targetPageId":string|null,"newPageParentId":string|null,',
+    '{"reply":string,"mode":"create|replace|append|patch","targetPageId":string|null,"newPageParentId":string|null,',
     ' "title":string|null,"blocks":[],"operations":[],"summary":string,"questions":[]}',
     "",
     "Blocks:",
@@ -122,7 +150,9 @@ export function buildAiSystemPrompt(): string {
     '6. "summary" is one sentence describing what changes.',
     '7. Use heading level 2 for a report title and level 3 for sections.',
     '8. For "patch", never use an id that is not in the outline, and never send an empty "text" — use "delete" instead.',
-    '9. A "Reference page" is there for shape only: never put its block ids in an operation, and never copy its figures or facts unless the instruction repeats them.'
+    '9. A "Reference page" is there for shape only: never put its block ids in an operation, and never copy its figures or facts unless the instruction repeats them.',
+    '10. Always fill "reply" with one to three plain sentences, even when you also write content. A greeting, a question about the page, or a request to explain something is answered in "reply" only: leave "blocks" and "operations" empty, and leave "questions" empty too.',
+    '11. Use "questions" only when the moderator asked you to write and a figure or fact you need is missing — never to make conversation.'
   ].join("\n");
 }
 
@@ -184,6 +214,7 @@ export function buildAiUserPrompt(input: {
   pinnedPath?: string | null;
   referencePage?: Page | null;
   referencePath?: string | null;
+  history?: AiChatMessage[];
 }): string {
   const outline = pageBlockOutline(input.page);
   const candidates = input.candidates.length
@@ -195,6 +226,15 @@ export function buildAiUserPrompt(input: {
   const referenceOutline = input.referencePage ? pageBlockOutline(input.referencePage) : "";
   const reference = referenceOutline
     ? `Reference page (read-only — copy the shape, never the figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
+    : "";
+
+  const history = (input.history ?? []).length
+    ? [
+        "Conversation so far (oldest first, for context only — the instruction below is what to act on):",
+        ...(input.history ?? []).map(
+          (message) => `${message.role === "user" ? "Moderator" : "You"}: ${message.content}`
+        )
+      ].join("\n")
     : "";
 
   const heading = input.pinnedPath
@@ -213,6 +253,7 @@ export function buildAiUserPrompt(input: {
     reference,
     "",
     input.pinnedPath ? 'Write into that page: "patch" if the instruction changes specific lines, "append" for a new section, "replace" to rewrite it.' : "",
+    history,
     "Instruction:",
     input.instruction.trim()
   ].filter((line) => line !== "").join("\n");
@@ -314,7 +355,8 @@ export function parseAiDraftPayload(raw: string): AiDraftPayload {
     blocks: sanitizeBlocks(normaliseModelBlocks(candidate.blocks)),
     operations: parseOperations(candidate.operations),
     summary: asString(candidate.summary, MAX_SUMMARY_LENGTH),
-    questions
+    questions,
+    reply: asString(candidate.reply, AI_MAX_REPLY_LENGTH)
   };
 }
 
@@ -529,6 +571,7 @@ export async function requestAiDraft(input: {
   pinnedPath?: string | null;
   referencePage?: Page | null;
   referencePath?: string | null;
+  history?: AiChatMessage[];
 }): Promise<AiDraftPayload> {
   const apiKey = getAiApiKey();
   if (!apiKey) throw new AiAssistantError("The report assistant is not configured.");
