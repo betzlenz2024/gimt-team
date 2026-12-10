@@ -17,7 +17,7 @@ import {
   wouldCreateCycle
 } from "../../src/lib/pages.js";
 import { optionalEnv } from "../../src/lib/config.js";
-import { getSupabase, type Page, type PageBlock } from "../../src/lib/supabase.js";
+import { getSupabase, type Page, type PageBlock, type SupabaseRestClient } from "../../src/lib/supabase.js";
 import {
   AI_DRAFT_TTL_SECONDS,
   AI_MAX_INSTRUCTION_LENGTH,
@@ -36,11 +36,19 @@ import {
   pagePlainText,
   normaliseHistory,
   requestAiDraft,
+  resolveDraftPath,
   resolveDraftTarget,
+  type DraftTarget,
   type PageCandidate
 } from "../../src/lib/ai-assistant.js";
 import { applyBlockOperations, findBlockById, type BlockOperation } from "../../src/lib/page-blocks.js";
-import { consumeAiDraft, createAiDraft, getAiDraft, isDraftExpired } from "../../src/lib/ai-drafts.js";
+import {
+  consumeAiDraft,
+  createAiDraft,
+  getAiDraft,
+  isDraftExpired,
+  type AiDraftRow
+} from "../../src/lib/ai-drafts.js";
 import { MAX_IMAGE_BYTES, decodeBase64Image, detectImageFormat, storePageImage } from "../../src/lib/page-images.js";
 import { getStorage } from "../../src/lib/storage.js";
 import {
@@ -729,12 +737,15 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       throw error;
     }
 
-    let target = resolveDraftTarget(payload, {
+    const pathTarget = resolveDraftPath(payload, {
       explicitPageId,
       openPageId: outlinedPageId,
       outlinedPageId,
-      allowedPageIds
+      allowedPageIds,
+      pages: summaries
     });
+    let target: DraftTarget = pathTarget;
+    let createTitles = pathTarget.createTitles;
 
     const targetPage = target.pageId
       ? target.pageId === page?.id
@@ -774,6 +785,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
           outlinedPageId: targetPage.id,
           allowedPageIds
         });
+        createTitles = [];
       } catch (error) {
         // The first reply is still a usable draft for that page, so a failed
         // second pass degrades the result instead of losing it.
@@ -855,6 +867,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       parentId: target.parentId,
       mode: target.mode,
       title: payload.title,
+      path: createTitles,
       blocks: payload.blocks,
       operations,
       pageUpdatedAt: target.mode === "patch" ? targetPage?.updated_at ?? null : null,
@@ -863,6 +876,19 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       model: getAiModel(),
       ttlSeconds: AI_DRAFT_TTL_SECONDS
     });
+
+    // A draft that cannot lose anything is written straight away: a brand new
+    // page, or one that is still empty. Replacing or patching a page that has
+    // content keeps the Proceed button, because nothing here can undo it.
+    // A warning means a figure could not be traced back to the instruction, so
+    // it is shown before anything is written even when nothing can be lost.
+    const lossless = (target.pageId === null || (targetPage?.content.length ?? 0) === 0)
+      && warnings.length === 0;
+    const applied = lossless ? await applyAiDraftRow(db, row, session) : null;
+    if (applied && applied.status >= 400) {
+      sendJson(response, applied.status, applied.body);
+      return;
+    }
 
     const content = targetPage?.content ?? [];
     const previewOperations = operations.map((operation) => ({
@@ -900,9 +926,12 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       ok: true,
       needsInput: false,
       reply: payload.reply,
+      applied: applied !== null,
+      page: applied ? applied.body.page : null,
       draft: {
         id: row.id,
         mode: target.mode,
+        pathTitles: createTitles,
         title: payload.title,
         blocks: payload.blocks,
         operations: previewOperations,
@@ -937,80 +966,127 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       sendJson(response, 404, { ok: false, error: "Draft not found. Generate a new one." });
       return;
     }
-    if (row.consumed_at) {
-      sendJson(response, 409, { ok: false, error: "This draft was already applied." });
-      return;
-    }
-    if (isDraftExpired(row)) {
-      sendJson(response, 410, { ok: false, error: "This draft expired. Generate a new one." });
-      return;
-    }
 
-    if (row.page_id) {
-      const page = await getPageById(db, row.page_id);
-      if (!page) {
-        sendJson(response, 404, { ok: false, error: "The target page no longer exists." });
-        return;
-      }
-      if (page.created_by_member_id !== session.memberId) {
-        sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
-        return;
-      }
-
-      if (row.mode === "patch") {
-        // The operations address block ids from a specific revision of the
-        // page. If it has moved on, the ids may now mean something else.
-        if (!row.page_updated_at || row.page_updated_at !== page.updated_at) {
-          sendJson(response, 409, {
-            ok: false,
-            error: "The page changed after this draft was made. Generate a new draft."
-          });
-          return;
-        }
-        const result = applyBlockOperations(page.content, sanitizeOperations(row.operations));
-        if (result.applied === 0 || result.dropped.length > 0) {
-          sendJson(response, 409, {
-            ok: false,
-            error: "The lines this draft edits are no longer on the page. Generate a new draft."
-          });
-          return;
-        }
-        const updated = await updatePage(db, page.id, { content: result.blocks, memberId: session.memberId });
-        await consumeAiDraft(db, row.id);
-        sendJson(response, 200, { ok: true, page: updated, mode: "patch" });
-        return;
-      }
-
-      const blocks = sanitizeBlocks(row.blocks);
-      if (blocks.length === 0) {
-        sendJson(response, 400, { ok: false, error: "This draft has no content to apply." });
-        return;
-      }
-      const content = row.mode === "append" ? [...page.content, ...blocks] : blocks;
-      const updated = await updatePage(db, page.id, { content, memberId: session.memberId });
-      await consumeAiDraft(db, row.id);
-      sendJson(response, 200, { ok: true, page: updated, mode: row.mode });
-      return;
-    }
-
-    const blocks = sanitizeBlocks(row.blocks);
-    if (blocks.length === 0) {
-      sendJson(response, 400, { ok: false, error: "This draft has no content to apply." });
-      return;
-    }
-    const created = await createPage(db, {
-      parentId: row.parent_id,
-      title: row.title || "Untitled report",
-      content: blocks,
-      memberId: session.memberId,
-      memberName: session.memberName
-    });
-    await consumeAiDraft(db, row.id);
-    sendJson(response, 201, { ok: true, page: created, mode: "create" });
+    const result = await applyAiDraftRow(db, row, session);
+    sendJson(response, result.status, result.body);
     return;
   }
 
   sendJson(response, 400, { ok: false, error: `Unknown AI action: ${action}` });
+}
+
+/**
+ * Write a draft to its page. Shared by the `apply` action and the automatic
+ * path, so a draft that cannot lose anything is written the same way as one the
+ * moderator confirmed.
+ */
+async function applyAiDraftRow(
+  db: SupabaseRestClient,
+  row: AiDraftRow,
+  session: { memberId: string; memberName: string }
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (row.consumed_at) {
+    return { status: 409, body: { ok: false, error: "This draft was already applied." } };
+  }
+  if (isDraftExpired(row)) {
+    return { status: 410, body: { ok: false, error: "This draft expired. Generate a new one." } };
+  }
+
+  if (row.page_id) {
+    const page = await getPageById(db, row.page_id);
+    if (!page) {
+      return { status: 404, body: { ok: false, error: "The target page no longer exists." } };
+    }
+    if (page.created_by_member_id !== session.memberId) {
+      return { status: 403, body: { ok: false, error: "Only the member who created this page can edit it." } };
+    }
+
+    if (row.mode === "patch") {
+      // The operations address block ids from a specific revision of the page.
+      // If it has moved on, the ids may now mean something else.
+      if (!row.page_updated_at || row.page_updated_at !== page.updated_at) {
+        return {
+          status: 409,
+          body: { ok: false, error: "The page changed after this draft was made. Generate a new draft." }
+        };
+      }
+      const result = applyBlockOperations(page.content, sanitizeOperations(row.operations));
+      if (result.applied === 0 || result.dropped.length > 0) {
+        return {
+          status: 409,
+          body: { ok: false, error: "The lines this draft edits are no longer on the page. Generate a new draft." }
+        };
+      }
+      const updated = await updatePage(db, page.id, { content: result.blocks, memberId: session.memberId });
+      await consumeAiDraft(db, row.id);
+      return { status: 200, body: { ok: true, page: updated, mode: "patch" } };
+    }
+
+    const blocks = sanitizeBlocks(row.blocks);
+    if (blocks.length === 0) {
+      return { status: 400, body: { ok: false, error: "This draft has no content to apply." } };
+    }
+    const content = row.mode === "append" ? [...page.content, ...blocks] : blocks;
+    const updated = await updatePage(db, page.id, { content, memberId: session.memberId });
+    await consumeAiDraft(db, row.id);
+    return { status: 200, body: { ok: true, page: updated, mode: row.mode } };
+  }
+
+  const blocks = sanitizeBlocks(row.blocks);
+  if (blocks.length === 0) {
+    return { status: 400, body: { ok: false, error: "This draft has no content to apply." } };
+  }
+
+  // A named month or week that does not exist yet is created on the way down,
+  // so "ilagay mo sa week 1 ng december" works from an empty tree.
+  const titles = Array.isArray(row.path)
+    ? (row.path as unknown[]).filter((title): title is string => typeof title === "string" && title.trim() !== "")
+    : [];
+  let parentId = row.parent_id;
+  const createdTitles: string[] = [];
+  for (const title of titles.slice(0, -1)) {
+    const existing = await findChildPage(db, parentId, title, session.memberId);
+    if (existing) {
+      parentId = existing.id;
+      continue;
+    }
+    const created = await createPage(db, {
+      parentId,
+      title,
+      content: [],
+      memberId: session.memberId,
+      memberName: session.memberName
+    });
+    parentId = created.id;
+    createdTitles.push(title);
+  }
+
+  const title = titles.length > 0 ? titles[titles.length - 1] : row.title || "Untitled report";
+  const created = await createPage(db, {
+    parentId,
+    title,
+    content: blocks,
+    memberId: session.memberId,
+    memberName: session.memberName
+  });
+  await consumeAiDraft(db, row.id);
+  return { status: 201, body: { ok: true, page: created, mode: "create", createdTitles } };
+}
+
+/** A page with this exact title under this parent, if the member already has one. */
+async function findChildPage(
+  db: SupabaseRestClient,
+  parentId: string | null,
+  title: string,
+  memberId: string
+): Promise<{ id: string } | null> {
+  const rows = await listPageSummaries(db);
+  const wanted = title.trim().toLowerCase();
+  return rows.find((row) =>
+    row.parent_id === parentId
+    && row.created_by_member_id === memberId
+    && String(row.title ?? "").trim().toLowerCase() === wanted
+  ) ?? null;
 }
 
 /**
