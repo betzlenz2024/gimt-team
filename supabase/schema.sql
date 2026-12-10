@@ -449,9 +449,13 @@ create table if not exists public.ai_drafts (
   instruction text not null,
   page_id uuid references public.pages(id) on delete cascade,
   parent_id uuid references public.pages(id) on delete set null,
-  mode text not null default 'replace' check (mode in ('replace', 'append', 'create')),
+  mode text not null default 'replace' check (mode in ('replace', 'append', 'create', 'patch')),
   title text,
   blocks jsonb not null default '[]'::jsonb,
+  -- `patch` drafts edit existing blocks by id, so they also record the page's
+  -- `updated_at` at draft time: if the page moved on, the draft is refused.
+  operations jsonb not null default '[]'::jsonb,
+  page_updated_at timestamptz,
   summary text not null default '',
   warnings jsonb not null default '[]'::jsonb,
   model text,

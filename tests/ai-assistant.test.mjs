@@ -2,8 +2,9 @@
 //
 // The real handler runs against a stub of global fetch that emulates both the
 // Supabase PostgREST endpoints and the OpenAI chat-completions endpoint, so the
-// admin gate, the creator-only rule, the draft lifecycle and the "the browser
-// cannot swap the blocks" guarantee all execute as they do in production.
+// admin gate, the creator-only rule, page targeting, the draft lifecycle and
+// the "the browser cannot swap the content" guarantee all execute as they do in
+// production.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -21,6 +22,7 @@ let idSeq = 0;
 /** What the stubbed model replies with on the next call. */
 let nextModelReply = null;
 let modelCalls = 0;
+let lastModelPrompt = "";
 
 function jsonResponse(data, status = 200) {
   return {
@@ -48,9 +50,11 @@ function matches(row, searchParams) {
 
 function newRow(payload) {
   idSeq += 1;
+  const now = new Date().toISOString();
   return {
     id: payload.id || `00000000-0000-4000-9000-${String(idSeq).padStart(12, "0")}`,
-    created_at: payload.created_at || new Date().toISOString(),
+    created_at: payload.created_at || now,
+    updated_at: payload.updated_at || now,
     ...payload
   };
 }
@@ -61,6 +65,8 @@ globalThis.fetch = async (input, init = {}) => {
 
   if (url.host === "api.openai.com") {
     modelCalls += 1;
+    const body = JSON.parse(init.body);
+    lastModelPrompt = body.messages?.[1]?.content ?? "";
     if (!nextModelReply) return jsonResponse({ error: "no reply queued" }, 500);
     const content = typeof nextModelReply === "string" ? nextModelReply : JSON.stringify(nextModelReply);
     return jsonResponse({ choices: [{ message: { content } }] }, 200);
@@ -151,10 +157,12 @@ async function sessionCookie(memberId, memberName) {
 
 const AI = "/api/web/members?resource=ai";
 const PAGES = "/api/web/members?resource=pages";
-const reset = () => { store = {}; idSeq = 0; modelCalls = 0; nextModelReply = null; };
+const reset = () => { store = {}; idSeq = 0; modelCalls = 0; nextModelReply = null; lastModelPrompt = ""; };
 
 const REPORT_REPLY = {
   mode: "replace",
+  targetPageId: null,
+  newPageParentId: null,
   title: "Weekly report",
   summary: "Adds a moderation report for the week.",
   questions: [],
@@ -164,6 +172,15 @@ const REPORT_REPLY = {
     { type: "table", header: true, rows: [["Metric", "Value"], ["Support tickets", "40"]] }
   ]
 };
+
+async function createPage(cookie, title, content) {
+  const created = await call(`${PAGES}&action=create`, {
+    method: "POST",
+    cookie,
+    body: { title, content }
+  });
+  return created.json().page.id;
+}
 
 // -------------------------------------------------------------------- tests --
 
@@ -233,85 +250,209 @@ test("a draft is stored server-side and applied by id only", async () => {
   assert.equal(again.statusCode, 409);
 });
 
-test("a draft cannot be applied to a page owned by someone else", async () => {
+test("the model may name a page, but only one this member created", async () => {
   reset();
   const betz = await sessionCookie("betz", "Betz");
   const omar = await sessionCookie("omar", "Omar");
 
-  const created = await call(`${PAGES}&action=create`, {
+  const betzPage = await createPage(betz, "Week 4 of November", [{ type: "paragraph", text: "old" }]);
+  const omarPage = await createPage(omar, "Omar private notes", [{ type: "paragraph", text: "secret" }]);
+
+  nextModelReply = { ...REPORT_REPLY, targetPageId: betzPage };
+  const drafted = await call(`${AI}&action=draft`, {
     method: "POST",
     cookie: betz,
-    body: { title: "Betz report", content: [{ type: "paragraph", text: "existing" }] }
+    body: { instruction: "Do my report for week 4 of November. Handled 40 support tickets." }
   });
-  const pageId = created.json().page.id;
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(drafted.json().draft.pageId, betzPage);
+  assert.equal(drafted.json().draft.pagePath, "Week 4 of November");
+  assert.match(lastModelPrompt, /Pages you can write to:/);
+  assert.doesNotMatch(lastModelPrompt, /Omar private notes/, "another member's page is never offered");
+
+  // A target the member does not own is ignored rather than honoured.
+  nextModelReply = { ...REPORT_REPLY, targetPageId: omarPage };
+  const ignored = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie: betz,
+    body: { instruction: "Write a fresh report. Handled 40 support tickets.", openPageId: betzPage }
+  });
+  assert.equal(ignored.statusCode, 200);
+  assert.equal(ignored.json().draft.pageId, betzPage, "falls back to the open page");
+  assert.notEqual(ignored.json().draft.pageId, omarPage);
+});
+
+test("an explicit choice in the panel wins over the model", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const first = await createPage(cookie, "First page", [{ type: "paragraph", text: "a" }]);
+  const second = await createPage(cookie, "Second page", [{ type: "paragraph", text: "b" }]);
+
+  nextModelReply = { ...REPORT_REPLY, targetPageId: second };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Write the report. Handled 40 support tickets.", pageId: first }
+  });
+  assert.equal(drafted.json().draft.pageId, first);
+});
+
+test("a page owned by someone else cannot be targeted at all", async () => {
+  reset();
+  const betz = await sessionCookie("betz", "Betz");
+  const omar = await sessionCookie("omar", "Omar");
+  const omarPage = await createPage(omar, "Omar private notes", [{ type: "paragraph", text: "secret" }]);
 
   nextModelReply = REPORT_REPLY;
   const refused = await call(`${AI}&action=draft`, {
     method: "POST",
-    cookie: omar,
-    body: { instruction: "rewrite this", pageId }
+    cookie: betz,
+    body: { instruction: "rewrite this", pageId: omarPage }
   });
   assert.equal(refused.statusCode, 403);
   assert.match(refused.json().error, /created this page/i);
   assert.equal(modelCalls, 0, "no model call is spent on a page the member cannot edit");
 });
 
-test("apply re-checks ownership and refuses an expired draft", async () => {
+test("patch mode edits, deletes and inserts blocks by id", async () => {
   reset();
-  const cookie = await sessionCookie("betz", "Betz");
-  const created = await call(`${PAGES}&action=create`, {
-    method: "POST",
-    cookie,
-    body: { title: "Week 4", content: [{ type: "paragraph", text: "old" }] }
-  });
-  const pageId = created.json().page.id;
+  const cookie = await sessionCookie("omar", "Omar");
+  const pageId = await createPage(cookie, "Week 4", [
+    { type: "heading", level: 2, text: "Weekly Report" },
+    { type: "paragraph", text: "Old summary." },
+    { type: "paragraph", text: "Stale line to drop." }
+  ]);
+  const [heading, summary, stale] = store.pages[0].content;
 
-  nextModelReply = { ...REPORT_REPLY, mode: "append" };
+  nextModelReply = {
+    mode: "patch",
+    targetPageId: null,
+    newPageParentId: null,
+    title: null,
+    summary: "Updates the summary, drops the stale line and adds a note.",
+    questions: [],
+    blocks: [],
+    operations: [
+      { op: "update", id: summary.id, text: "Handled 40 support tickets." },
+      { op: "delete", id: stale.id },
+      { op: "insert_after", id: heading.id, blocks: [{ type: "paragraph", text: "Added section." }] }
+    ]
+  };
+
   const drafted = await call(`${AI}&action=draft`, {
     method: "POST",
     cookie,
-    body: { instruction: "add the tickets section. Handled 40 support tickets.", pageId }
+    body: { instruction: "Update the summary. Handled 40 support tickets. Drop the stale line and add a note.", openPageId: pageId }
   });
   assert.equal(drafted.statusCode, 200);
-  assert.equal(drafted.json().draft.mode, "append");
+  const draft = drafted.json().draft;
+  assert.equal(draft.mode, "patch");
+  assert.equal(draft.operations.length, 3);
+  assert.equal(draft.operations[0].before, "Old summary.");
+  assert.equal(draft.operations[0].after, "Handled 40 support tickets.");
+  assert.equal(draft.operations[1].before, "Stale line to drop.");
+  assert.match(lastModelPrompt, new RegExp(`\\[id=${summary.id}\\]`), "the outline carries block ids");
 
-  // Ownership changed while the draft sat unapplied.
-  const page = store.pages.find((row) => row.id === pageId);
-  page.created_by_member_id = "omar";
-  const denied = await call(`${AI}&action=apply`, {
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
+  assert.equal(applied.statusCode, 200);
+
+  const content = store.pages[0].content;
+  assert.deepEqual(content.map((block) => block.text), [
+    "Weekly Report",
+    "Added section.",
+    "Handled 40 support tickets."
+  ]);
+});
+
+test("a patch that names lines the page does not have is refused, not guessed", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const pageId = await createPage(cookie, "Week 4", [{ type: "paragraph", text: "real line" }]);
+  const [real] = store.pages[0].content;
+
+  nextModelReply = {
+    mode: "patch",
+    targetPageId: null,
+    newPageParentId: null,
+    title: null,
+    summary: "Edits two lines.",
+    questions: [],
+    blocks: [],
+    operations: [
+      { op: "update", id: real.id, text: "Kept line." },
+      { op: "update", id: "no-such-block", text: "Invented line." }
+    ]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Update the lines.", openPageId: pageId }
+  });
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(drafted.json().draft.operations.length, 1, "the unknown id is dropped");
+  assert.match(drafted.json().draft.warnings.join(" "), /could not match 1 line/);
+
+  // Nothing at all matched: the draft is refused instead of silently no-op.
+  nextModelReply = {
+    ...nextModelReply,
+    operations: [{ op: "delete", id: "still-not-there" }]
+  };
+  const nothing = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Delete the line.", openPageId: pageId }
+  });
+  assert.equal(nothing.statusCode, 400);
+  assert.match(nothing.json().error, /did not match any line/i);
+});
+
+test("a patch is refused when the page changed after the draft was made", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const pageId = await createPage(cookie, "Week 4", [{ type: "paragraph", text: "line one" }]);
+  const [line] = store.pages[0].content;
+
+  nextModelReply = {
+    mode: "patch",
+    targetPageId: null,
+    newPageParentId: null,
+    title: null,
+    summary: "Edits a line.",
+    questions: [],
+    blocks: [],
+    operations: [{ op: "update", id: line.id, text: "line two" }]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Rename the line.", openPageId: pageId }
+  });
+  assert.equal(drafted.statusCode, 200);
+
+  // Somebody saves the page in between.
+  store.pages[0].updated_at = new Date(Date.now() + 5000).toISOString();
+
+  const applied = await call(`${AI}&action=apply`, {
     method: "POST",
     cookie,
     body: { draftId: drafted.json().draft.id }
   });
-  assert.equal(denied.statusCode, 403);
-  assert.ok(!store.ai_drafts[0].consumed_at, "an unapplied draft stays unused");
-
-  // Give the page back and expire the draft instead.
-  page.created_by_member_id = "betz";
-  store.ai_drafts[0].expires_at = new Date(Date.now() - 1000).toISOString();
-  const expired = await call(`${AI}&action=apply`, {
-    method: "POST",
-    cookie,
-    body: { draftId: drafted.json().draft.id }
-  });
-  assert.equal(expired.statusCode, 410);
+  assert.equal(applied.statusCode, 409);
+  assert.match(applied.json().error, /changed after this draft/i);
 });
 
 test("append keeps the existing blocks and replace drops them", async () => {
   reset();
   const cookie = await sessionCookie("betz", "Betz");
-  const created = await call(`${PAGES}&action=create`, {
-    method: "POST",
-    cookie,
-    body: { title: "Week 4", content: [{ type: "paragraph", text: "KEEP ME" }] }
-  });
-  const pageId = created.json().page.id;
+  const pageId = await createPage(cookie, "Week 4", [{ type: "paragraph", text: "KEEP ME" }]);
 
   nextModelReply = { ...REPORT_REPLY, mode: "append" };
   const appended = await call(`${AI}&action=draft`, {
     method: "POST",
     cookie,
-    body: { instruction: "add the section. Handled 40 support tickets.", pageId }
+    body: { instruction: "add the section. Handled 40 support tickets.", openPageId: pageId }
   });
   await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: appended.json().draft.id } });
   assert.match(JSON.stringify(store.pages[0].content), /KEEP ME/);
@@ -320,10 +461,33 @@ test("append keeps the existing blocks and replace drops them", async () => {
   const replaced = await call(`${AI}&action=draft`, {
     method: "POST",
     cookie,
-    body: { instruction: "rewrite the whole report. Handled 40 support tickets.", pageId }
+    body: { instruction: "rewrite the whole report. Handled 40 support tickets.", openPageId: pageId }
   });
   await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: replaced.json().draft.id } });
   assert.doesNotMatch(JSON.stringify(store.pages[0].content), /KEEP ME/);
+});
+
+test("a new page can be created under a named parent", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const parentId = await createPage(cookie, "Monthly reports", [{ type: "paragraph", text: "index" }]);
+
+  nextModelReply = { ...REPORT_REPLY, mode: "create", newPageParentId: parentId, title: "Week 4 of November" };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Create a week 4 report under Monthly reports. Handled 40 support tickets." }
+  });
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(drafted.json().draft.mode, "create");
+  assert.equal(drafted.json().draft.parentId, parentId);
+  assert.equal(drafted.json().draft.parentPath, "Monthly reports");
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: drafted.json().draft.id } });
+  assert.equal(applied.statusCode, 201);
+  const created = store.pages.find((page) => page.title === "Week 4 of November");
+  assert.ok(created);
+  assert.equal(created.parent_id, parentId);
 });
 
 test("figures the moderator never typed are flagged", async () => {
@@ -331,6 +495,8 @@ test("figures the moderator never typed are flagged", async () => {
   const cookie = await sessionCookie("betz", "Betz");
   nextModelReply = {
     mode: "create",
+    targetPageId: null,
+    newPageParentId: null,
     title: "Report",
     summary: "Report.",
     questions: [],
@@ -356,6 +522,8 @@ test("a model that needs more detail asks instead of guessing", async () => {
   const cookie = await sessionCookie("betz", "Betz");
   nextModelReply = {
     mode: "create",
+    targetPageId: null,
+    newPageParentId: null,
     title: null,
     summary: "",
     questions: ["How many support tickets did you handle?"],
@@ -386,6 +554,40 @@ test("a malformed model reply is a 502, not a broken page", async () => {
   assert.equal(drafted.statusCode, 502);
   assert.match(drafted.json().error, /JSON/i);
   assert.equal((store.ai_drafts || []).length, 0);
+});
+
+test("apply re-checks ownership and refuses an expired draft", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  const pageId = await createPage(cookie, "Week 4", [{ type: "paragraph", text: "old" }]);
+
+  nextModelReply = { ...REPORT_REPLY, mode: "append" };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "add the tickets section. Handled 40 support tickets.", openPageId: pageId }
+  });
+  assert.equal(drafted.statusCode, 200);
+
+  // Ownership changed while the draft sat unapplied.
+  store.pages[0].created_by_member_id = "omar";
+  const denied = await call(`${AI}&action=apply`, {
+    method: "POST",
+    cookie,
+    body: { draftId: drafted.json().draft.id }
+  });
+  assert.equal(denied.statusCode, 403);
+  assert.ok(!store.ai_drafts[0].consumed_at, "an unapplied draft stays unused");
+
+  // Give the page back and expire the draft instead.
+  store.pages[0].created_by_member_id = "betz";
+  store.ai_drafts[0].expires_at = new Date(Date.now() - 1000).toISOString();
+  const expired = await call(`${AI}&action=apply`, {
+    method: "POST",
+    cookie,
+    body: { draftId: drafted.json().draft.id }
+  });
+  assert.equal(expired.statusCode, 410);
 });
 
 test("drafting is refused when no API key is configured", async () => {

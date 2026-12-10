@@ -20,12 +20,16 @@ import {
   AI_MAX_INSTRUCTION_LENGTH,
   AiAssistantError,
   findUnverifiedNumbers,
+  findUnknownBlockIds,
   getAiModel,
   isAiAdmin,
   isAiConfigured,
   pagePlainText,
-  requestAiDraft
+  requestAiDraft,
+  resolveDraftTarget,
+  type PageCandidate
 } from "../../src/lib/ai-assistant.js";
+import { applyBlockOperations, findBlockById, type BlockOperation } from "../../src/lib/page-blocks.js";
 import { consumeAiDraft, createAiDraft, getAiDraft, isDraftExpired } from "../../src/lib/ai-drafts.js";
 import { MAX_IMAGE_BYTES, decodeBase64Image, detectImageFormat, storePageImage } from "../../src/lib/page-images.js";
 import { getStorage } from "../../src/lib/storage.js";
@@ -543,20 +547,41 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       return;
     }
 
-    const pageId = typeof body.pageId === "string" && body.pageId ? body.pageId : null;
-    const parentId = typeof body.parentId === "string" && body.parentId ? body.parentId : null;
-    let page: Awaited<ReturnType<typeof getPageById>> = null;
-    if (pageId) {
-      page = await getPageById(db, pageId);
-      if (!page) {
-        sendJson(response, 404, { ok: false, error: "Page not found." });
-        return;
-      }
-      // Fail before spending a model call: this member could never apply it.
-      if (page.created_by_member_id !== session.memberId) {
-        sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
-        return;
-      }
+    const explicitPageId = typeof body.pageId === "string" && body.pageId ? body.pageId : null;
+    const requestedOpenId = typeof body.openPageId === "string" && body.openPageId ? body.openPageId : null;
+
+    // Only pages this member created are offered to the model, so it can never
+    // name a page the member could not edit anyway.
+    const summaries = await listPageSummaries(db);
+    const owned = summaries.filter((page) => page.created_by_member_id === session.memberId);
+    const allowedPageIds = new Set(owned.map((page) => page.id));
+    const pathOf = (id: string) =>
+      buildBreadcrumb(summaries, id)
+        .map((crumb) => crumb.title || "Untitled")
+        .join(" / ");
+
+    if (explicitPageId && !allowedPageIds.has(explicitPageId)) {
+      sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
+      return;
+    }
+
+    // The page whose blocks the model may patch: the one the member picked, or
+    // the one that is open. An open page owned by someone else is simply not
+    // shown, rather than failing the request.
+    const outlinedPageId = explicitPageId ?? (requestedOpenId && allowedPageIds.has(requestedOpenId) ? requestedOpenId : null);
+    const page = outlinedPageId ? await getPageById(db, outlinedPageId) : null;
+    if (outlinedPageId && !page) {
+      sendJson(response, 404, { ok: false, error: "Page not found." });
+      return;
+    }
+
+    const candidates: PageCandidate[] = owned
+      .slice()
+      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
+      .slice(0, 60)
+      .map((candidate) => ({ id: candidate.id, title: candidate.title, path: pathOf(candidate.id) }));
+    if (page && !candidates.some((candidate) => candidate.id === page.id)) {
+      candidates.unshift({ id: page.id, title: page.title, path: pathOf(page.id) });
     }
 
     if (aiRateLimitExceeded(session.memberId)) {
@@ -564,9 +589,9 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       return;
     }
 
-    let draft;
+    let payload;
     try {
-      draft = await requestAiDraft({ instruction, page });
+      payload = await requestAiDraft({ instruction, page, candidates, openPageId: outlinedPageId });
     } catch (error) {
       if (error instanceof AiAssistantError) {
         sendJson(response, 502, { ok: false, error: error.message });
@@ -575,49 +600,106 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       throw error;
     }
 
-    if (draft.questions.length > 0 || draft.blocks.length === 0) {
+    const target = resolveDraftTarget(payload, {
+      explicitPageId,
+      openPageId: outlinedPageId,
+      outlinedPageId,
+      allowedPageIds
+    });
+
+    const targetPage = target.pageId
+      ? target.pageId === page?.id
+        ? page
+        : await getPageById(db, target.pageId)
+      : null;
+    if (target.pageId && !targetPage) {
+      sendJson(response, 404, { ok: false, error: "The target page no longer exists." });
+      return;
+    }
+
+    if (payload.questions.length > 0 || (target.mode !== "patch" && payload.blocks.length === 0)) {
       sendJson(response, 200, {
         ok: true,
         needsInput: true,
-        questions: draft.questions.length > 0
-          ? draft.questions
+        questions: payload.questions.length > 0
+          ? payload.questions
           : ["I need a little more detail before I can write this report."]
       });
       return;
     }
 
-    const warnings = findUnverifiedNumbers(
-      draft.blocks,
-      `${instruction}\n${pagePlainText(page)}`
+    const warnings: string[] = [];
+    let operations = target.mode === "patch" ? payload.operations : [];
+
+    if (target.mode === "patch") {
+      const unknown = findUnknownBlockIds(operations, targetPage?.content ?? []);
+      if (unknown.length > 0) {
+        operations = operations.filter((operation) => !unknown.includes(operation.id));
+        warnings.push(
+          `I could not match ${unknown.length} line${unknown.length === 1 ? "" : "s"} on the page, so those edits were skipped.`
+        );
+      }
+      if (operations.length === 0) {
+        sendJson(response, 400, {
+          ok: false,
+          error: "The assistant's edits did not match any line on this page. Name the line you want changed."
+        });
+        return;
+      }
+    }
+
+    warnings.push(
+      ...findUnverifiedNumbers(
+        payload.blocks,
+        operations,
+        `${instruction}\n${pagePlainText(page)}\n${pagePlainText(targetPage)}`
+      )
     );
 
     const row = await createAiDraft(db, {
       memberId: session.memberId,
       memberName: session.memberName,
       instruction,
-      pageId: page ? page.id : null,
-      parentId,
-      mode: draft.mode,
-      title: draft.title,
-      blocks: draft.blocks,
-      summary: draft.summary,
+      pageId: target.pageId,
+      parentId: target.parentId,
+      mode: target.mode,
+      title: payload.title,
+      blocks: payload.blocks,
+      operations,
+      pageUpdatedAt: target.mode === "patch" ? targetPage?.updated_at ?? null : null,
+      summary: payload.summary,
       warnings,
       model: getAiModel(),
       ttlSeconds: AI_DRAFT_TTL_SECONDS
     });
+
+    const content = targetPage?.content ?? [];
+    const previewOperations = operations.map((operation) => ({
+      op: operation.op,
+      id: operation.id,
+      // For an insert the anchor text tells the moderator where the new
+      // blocks land; for an update or delete it is the line being replaced.
+      before: findBlockById(content, operation.id)?.text ?? "",
+      after: operation.op === "update" ? operation.text : "",
+      blocks: operation.op === "insert_after" ? operation.blocks : []
+    }));
 
     sendJson(response, 200, {
       ok: true,
       needsInput: false,
       draft: {
         id: row.id,
-        mode: draft.mode,
-        title: draft.title,
-        blocks: draft.blocks,
-        summary: draft.summary,
+        mode: target.mode,
+        title: payload.title,
+        blocks: payload.blocks,
+        operations: previewOperations,
+        summary: payload.summary,
         warnings,
-        pageId: page ? page.id : null,
-        pageTitle: page ? page.title : null,
+        pageId: target.pageId,
+        pageTitle: targetPage ? targetPage.title : null,
+        pagePath: target.pageId ? pathOf(target.pageId) : null,
+        parentId: target.parentId,
+        parentPath: target.parentId ? pathOf(target.parentId) : null,
         expiresAt: row.expires_at
       }
     });
@@ -650,14 +732,6 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       return;
     }
 
-    // Re-normalise on the way in: the stored row is trusted, but this keeps the
-    // write path identical to a manual save.
-    const blocks = sanitizeBlocks(row.blocks);
-    if (blocks.length === 0) {
-      sendJson(response, 400, { ok: false, error: "This draft has no content to apply." });
-      return;
-    }
-
     if (row.page_id) {
       const page = await getPageById(db, row.page_id);
       if (!page) {
@@ -668,6 +742,36 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
         return;
       }
+
+      if (row.mode === "patch") {
+        // The operations address block ids from a specific revision of the
+        // page. If it has moved on, the ids may now mean something else.
+        if (!row.page_updated_at || row.page_updated_at !== page.updated_at) {
+          sendJson(response, 409, {
+            ok: false,
+            error: "The page changed after this draft was made. Generate a new draft."
+          });
+          return;
+        }
+        const result = applyBlockOperations(page.content, sanitizeOperations(row.operations));
+        if (result.applied === 0 || result.dropped.length > 0) {
+          sendJson(response, 409, {
+            ok: false,
+            error: "The lines this draft edits are no longer on the page. Generate a new draft."
+          });
+          return;
+        }
+        const updated = await updatePage(db, page.id, { content: result.blocks, memberId: session.memberId });
+        await consumeAiDraft(db, row.id);
+        sendJson(response, 200, { ok: true, page: updated, mode: "patch" });
+        return;
+      }
+
+      const blocks = sanitizeBlocks(row.blocks);
+      if (blocks.length === 0) {
+        sendJson(response, 400, { ok: false, error: "This draft has no content to apply." });
+        return;
+      }
       const content = row.mode === "append" ? [...page.content, ...blocks] : blocks;
       const updated = await updatePage(db, page.id, { content, memberId: session.memberId });
       await consumeAiDraft(db, row.id);
@@ -675,6 +779,11 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       return;
     }
 
+    const blocks = sanitizeBlocks(row.blocks);
+    if (blocks.length === 0) {
+      sendJson(response, 400, { ok: false, error: "This draft has no content to apply." });
+      return;
+    }
     const created = await createPage(db, {
       parentId: row.parent_id,
       title: row.title || "Untitled report",
@@ -688,6 +797,30 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
   }
 
   sendJson(response, 400, { ok: false, error: `Unknown AI action: ${action}` });
+}
+
+/**
+ * Operations come back from `jsonb`, so they are re-read as plain data. This
+ * keeps a hand-edited row from introducing an operation shape the applier does
+ * not handle.
+ */
+function sanitizeOperations(input: unknown): BlockOperation[] {
+  if (!Array.isArray(input)) return [];
+  const operations: BlockOperation[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object") continue;
+    const candidate = raw as Record<string, unknown>;
+    const id = typeof candidate.id === "string" ? candidate.id : "";
+    if (!id) continue;
+    if (candidate.op === "delete") {
+      operations.push({ op: "delete", id });
+    } else if (candidate.op === "update" && typeof candidate.text === "string") {
+      operations.push({ op: "update", id, text: candidate.text });
+    } else if (candidate.op === "insert_after") {
+      operations.push({ op: "insert_after", id, blocks: sanitizeBlocks(candidate.blocks) });
+    }
+  }
+  return operations;
 }
 
 // Profile lookup lives here (rather than its own function) to stay within the

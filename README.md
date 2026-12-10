@@ -367,8 +367,20 @@ Handled 40 support ticket conversations.
 2 faucet-ban reports still waiting on the team.
 ```
 
-The assistant writes into the page that is open, or creates a new one when none
-is open. It is **two-step by design**:
+The assistant picks the page from the instruction: name a page that already
+exists ("do my report for week 4 of November") and it writes there; ask for a new
+one ("create a week 4 report under Monthly reports") and it creates it under the
+parent you named. The **Write into** picker overrides that when you want to be
+explicit — "Auto" leaves the choice to the instruction.
+
+It can also edit what is already on a page. If the instruction changes specific
+lines, the draft is a **patch**: a list of `update`, `delete` and `insert_after`
+operations against block ids from the page it was shown, previewed as
+before/after lines. Otherwise the draft replaces the page or appends a section to
+it. A patch is only possible on the page whose blocks the model was given, so a
+draft aimed at a different page always carries complete content.
+
+It is **two-step by design**:
 
 1. `POST ?resource=ai&action=draft` — the model's blocks are stored in
    `public.ai_drafts` and returned only as a preview.
@@ -386,6 +398,11 @@ Other rules worth knowing:
   so a page that changes owner in between is still protected.
 - **Single use, one hour.** `expires_at` is `AI_DRAFT_TTL_SECONDS` ahead;
   applying twice returns `409`, an expired draft returns `410`.
+- **Patches cannot hit a moved page.** A `patch` draft records the page's
+  `updated_at`; if the page is saved in between, apply returns `409` and a fresh
+  draft is needed, because the block ids it edits may now point somewhere else.
+  An operation naming a block that is not on the page is dropped from the
+  preview with a warning rather than guessed at.
 - **Figures are checked.** Every number in the draft must already appear in the
   instruction or on the page. Anything else is returned as a warning in the
   preview — the model is told never to invent numbers, and this is the check
@@ -407,8 +424,9 @@ capped at 20 per member per hour.
 REST endpoints, so the login check, the creator-only rule, share tokens,
 sanitisation and the delete cascade all run as they do in production.
 `tests/ai-assistant.test.mjs` does the same for the assistant, stubbing both
-PostgREST and the OpenAI endpoint so the admin gate, the draft lifecycle and the
-"apply by id only" guarantee are covered.
+PostgREST and the OpenAI endpoint so the admin gate, page targeting, patch
+operations, the stale-page guard, the draft lifecycle and the "apply by id only"
+guarantee are covered.
 `tests/telegram-login.test.mjs` does the same for the login endpoints, signing a
 real `initData` payload with a test bot token.
 

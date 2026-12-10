@@ -17,6 +17,8 @@ export type AiDraftRow = {
   mode: AiDraftMode;
   title: string | null;
   blocks: unknown;
+  operations: unknown;
+  page_updated_at: string | null;
   summary: string;
   warnings: unknown;
   model: string | null;
@@ -34,6 +36,8 @@ export type CreateAiDraftInput = {
   mode: AiDraftMode;
   title: string | null;
   blocks: unknown;
+  operations: unknown;
+  pageUpdatedAt: string | null;
   summary: string;
   warnings: string[];
   model: string;
@@ -51,6 +55,8 @@ export async function createAiDraft(db: SupabaseRestClient, input: CreateAiDraft
     mode: input.mode,
     title: input.title,
     blocks: input.blocks,
+    operations: input.operations,
+    page_updated_at: input.pageUpdatedAt,
     summary: input.summary,
     warnings: input.warnings,
     model: input.model,

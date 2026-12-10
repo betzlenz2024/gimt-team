@@ -1974,3 +1974,26 @@ table.pg-table-editing td { padding: 0; }
 .pg-ai-table { border-collapse: collapse; margin: 6px 0 10px; font-size: 12.5px; }
 .pg-ai-table td { border: 1px solid rgb(203 213 225); padding: 4px 8px; }
 .dark .pg-ai-table td { border-color: rgb(51 65 85); }
+
+.pg-ai-target-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.pg-ai-target-label { font-size: 12px; color: rgb(100 116 139); }
+.pg-ai-select {
+  flex: 1 1 240px; max-width: 420px; min-width: 0;
+  padding: 5px 8px; border-radius: 8px; font: inherit; font-size: 12.5px;
+  border: 1px solid rgb(203 213 225); background: white; color: inherit;
+}
+.dark .pg-ai-select { background: rgb(15 23 42); border-color: rgb(51 65 85); }
+.pg-ai-ops { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; }
+.pg-ai-op { padding: 8px 0; border-bottom: 1px dashed rgb(226 232 240); font-size: 12.5px; line-height: 1.5; }
+.dark .pg-ai-op { border-color: rgb(51 65 85); }
+.pg-ai-op-tag {
+  display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em;
+}
+.pg-ai-op-update { background: rgb(224 231 255); color: rgb(55 48 163); }
+.pg-ai-op-delete { background: rgb(254 226 226); color: rgb(153 27 27); }
+.pg-ai-op-insert { background: rgb(220 252 231); color: rgb(22 101 52); }
+.pg-ai-op-before { color: rgb(100 116 139); text-decoration: line-through; }
+.pg-ai-op-anchor { color: rgb(71 85 105); font-style: italic; }
+.pg-ai-op-arrow { margin: 0 6px; color: rgb(148 163 184); }
+.pg-ai-op-after { font-weight: 600; }
