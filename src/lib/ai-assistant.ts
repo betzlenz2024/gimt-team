@@ -154,7 +154,9 @@ export function buildAiSystemPrompt(): string {
     '10. Always fill "reply" with one to three plain sentences, even when you also write content. A greeting, a question about the page, or a request to explain something is answered in "reply" only: leave "blocks" and "operations" empty, and leave "questions" empty too.',
     '11. Use "questions" only when the moderator asked you to write and a figure or fact you need is missing — never to make conversation.',
     '12. A page has a report when it, or any page under it, has blocks. A month marked "no text of its own" whose weeks carry blocks HAS a report — never call it missing. Only pages marked "empty" or "nothing written anywhere" are missing. When asked which months or weeks still have no report, read the tree, name the exact pages, and quote the counts you used, e.g. "August 2026: 12 blocks across 4 weeks". Never ask the moderator to list pages you were given.',
-    '13. If the moderator says you were wrong, re-read the tree and correct yourself in "reply" with what it actually shows. A correction is never answered with "questions".'
+    '13. If the moderator says you were wrong, re-read the tree and correct yourself in "reply" with what it actually shows. A correction is never answered with "questions".',
+    '14. When the instruction asks for a monthly summary of a month page, read the text of the weeks under it and write a NEW page: mode "create" with newPageParentId set to that month. Title it "<Month> <Year> Summary". Do not overwrite the month page and do not copy the weeks verbatim — summarise them. If one of the child pages is itself a summary, ignore it and read the weeks.',
+    '15. A monthly summary is laid out like this: a level-2 heading with the report title, then a level-3 "Monthly Overview" paragraph, then one level-3 section per week ("Week 1: December 1–7") holding a "Support: N ticket conversations." line and a "Key Highlights:" list, then level-3 "Monthly Highlights" and "Challenges & Continuing Priorities". Close with the month page link when you were given one. Take every figure from the week text you were shown; if a week has no support figure, say so instead of inventing one.'
   ].join("\n");
 }
 
@@ -320,6 +322,47 @@ function clip(value: string, limit: number): string {
   return value.length > limit ? `${value.slice(0, limit)}…` : value;
 }
 
+/** How many child pages are shown in full, and how much of each. */
+export const AI_SUBPAGE_MAX_PAGES = 8;
+export const AI_SUBPAGE_TEXT_LIMIT = 3000;
+export const AI_SUBPAGE_TOTAL_LIMIT = 12000;
+
+export interface AiSubpage {
+  title: string;
+  link?: string | null;
+  blocks: PageBlock[];
+}
+
+/**
+ * The text of a page's children. A monthly summary cannot be written from block
+ * counts: the model has to read what the weeks actually say. Bounded, because
+ * the prompt is paid for on every request.
+ */
+export function subpageContextText(parentTitle: string, subpages: AiSubpage[]): string {
+  const kept = subpages.slice(0, AI_SUBPAGE_MAX_PAGES);
+  const lines: string[] = [
+    `Text of the pages under "${parentTitle}" (read them; you may not edit them):`
+  ];
+  let budget = AI_SUBPAGE_TOTAL_LIMIT;
+
+  for (const subpage of kept) {
+    if (budget <= 0) {
+      lines.push(`- ${subpage.title}: (not shown — the text above already fills the limit)`);
+      continue;
+    }
+    const limit = Math.min(AI_SUBPAGE_TEXT_LIMIT, budget);
+    const text = blocksPlainText(subpage.blocks, limit) || "(nothing written)";
+    budget -= Math.min(text.length, limit);
+    lines.push(subpage.link ? `- ${subpage.title} — ${subpage.link}` : `- ${subpage.title}`);
+    lines.push(text.split("\n").map((line) => `  ${line}`).join("\n"));
+  }
+
+  if (subpages.length > kept.length) {
+    lines.push(`- …and ${subpages.length - kept.length} more pages not shown`);
+  }
+  return lines.join("\n");
+}
+
 /** The page's blocks with their ids, so the model can address a line to edit. */
 export function pageBlockOutline(page: Page | null): string {
   if (!page || page.content.length === 0) return "";
@@ -356,6 +399,7 @@ export function buildAiUserPrompt(input: {
   referencePage?: Page | null;
   referencePath?: string | null;
   pageOutline?: string | null;
+  subpageText?: string | null;
   history?: AiChatMessage[];
 }): string {
   const outline = pageBlockOutline(input.page);
@@ -376,6 +420,8 @@ export function buildAiUserPrompt(input: {
   const reference = referenceOutline
     ? `Reference page (read-only — copy the shape, never the figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
     : "";
+
+  const subpages = input.subpageText ?? "";
 
   const history = (input.history ?? []).length
     ? [
@@ -400,6 +446,8 @@ export function buildAiUserPrompt(input: {
     "",
     heading,
     outline || "(empty page)",
+    "",
+    subpages,
     "",
     reference,
     "",
@@ -723,6 +771,7 @@ export async function requestAiDraft(input: {
   referencePage?: Page | null;
   referencePath?: string | null;
   pageOutline?: string | null;
+  subpageText?: string | null;
   history?: AiChatMessage[];
 }): Promise<AiDraftPayload> {
   const apiKey = getAiApiKey();
