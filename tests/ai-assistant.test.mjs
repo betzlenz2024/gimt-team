@@ -2384,3 +2384,36 @@ test("the open page is not the shape when it belongs to another month", async ()
   assert.match(lastModelPrompt, /November Week 4: 40 support ticket conversations/);
   assert.ok(november);
 });
+
+
+test("a question sent as an object is not lost", async () => {
+  const { parseAiDraftPayload } = await import("../.test-build/src/lib/ai-assistant.js");
+
+  const asObjects = parseAiDraftPayload(
+    JSON.stringify({
+      mode: "create",
+      blocks: [{ type: "paragraph", text: "Report." }],
+      operations: [],
+      questions: [{ text: "What were the focus areas for next week?" }, { question: "Which week?" }]
+    })
+  );
+  assert.deepEqual(asObjects.questions, ["What were the focus areas for next week?", "Which week?"]);
+
+  const asStrings = parseAiDraftPayload(
+    JSON.stringify({ mode: "create", blocks: [], operations: [], questions: ["Which week?"] })
+  );
+  assert.deepEqual(asStrings.questions, ["Which week?"]);
+});
+
+test("the prompt asks for all ten sections and a question only as a last resort", async () => {
+  const { buildAiUserPrompt } = await import("../.test-build/src/lib/ai-assistant.js");
+  const weekly = buildAiUserPrompt({ instruction: "gawa mo report ko week 4 of november", page: null, candidates: [], openPageId: null });
+  assert.match(weekly, /ten numbered level-3 sections/);
+  assert.match(weekly, /write all ten even when a figure is missing/);
+  assert.match(weekly, /ask a question only when the report cannot be written at all/);
+
+  const monthly = buildAiUserPrompt({ instruction: "gawa mo monthly summary ng november", page: null, candidates: [], openPageId: null });
+  assert.match(monthly, /Monthly Overview/);
+  assert.match(monthly, /write the whole summary even when a week has no figure/);
+  assert.doesNotMatch(monthly, /ten numbered level-3 sections/);
+});
