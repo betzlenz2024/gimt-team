@@ -15,6 +15,18 @@ import {
   wouldCreateCycle
 } from "../../src/lib/pages.js";
 import { getSupabase, type PageBlock } from "../../src/lib/supabase.js";
+import {
+  AI_DRAFT_TTL_SECONDS,
+  AI_MAX_INSTRUCTION_LENGTH,
+  AiAssistantError,
+  findUnverifiedNumbers,
+  getAiModel,
+  isAiAdmin,
+  isAiConfigured,
+  pagePlainText,
+  requestAiDraft
+} from "../../src/lib/ai-assistant.js";
+import { consumeAiDraft, createAiDraft, getAiDraft, isDraftExpired } from "../../src/lib/ai-drafts.js";
 import { MAX_IMAGE_BYTES, decodeBase64Image, detectImageFormat, storePageImage } from "../../src/lib/page-images.js";
 import { getStorage } from "../../src/lib/storage.js";
 import {
@@ -462,6 +474,222 @@ function collectSubpageIds(blocks: PageBlock[]): Set<string> {
   return ids;
 }
 
+// ── Reporting assistant ──────────────────────────────────────────────────────
+//
+// Two steps, both admin-only: `draft` asks the model for blocks and stores them
+// in `ai_drafts`; `apply` reads that row back and writes it to the page. The
+// client only ever sends the draft id, so a preview cannot be swapped for
+// different content between the confirmation and the write.
+
+const AI_RATE_WINDOW_MS = 60 * 60 * 1000;
+const AI_RATE_MAX_DRAFTS = 20;
+const aiDraftTimes = new Map<string, number[]>();
+
+function aiRateLimitExceeded(memberId: string): boolean {
+  const now = Date.now();
+  const recent = (aiDraftTimes.get(memberId) ?? []).filter((at) => now - at < AI_RATE_WINDOW_MS);
+  if (recent.length >= AI_RATE_MAX_DRAFTS) {
+    aiDraftTimes.set(memberId, recent);
+    return true;
+  }
+  recent.push(now);
+  aiDraftTimes.set(memberId, recent);
+  return false;
+}
+
+async function handleAiAssistant(request: any, response: any, url: URL): Promise<void> {
+  const action = url.searchParams.get("action") || "status";
+
+  if (action === "status") {
+    const session = await readSession(request);
+    sendJson(response, 200, {
+      ok: true,
+      configured: isAiConfigured(),
+      model: getAiModel(),
+      admin: isAiAdmin(session?.memberId)
+    });
+    return;
+  }
+
+  const session = await readSession(request);
+  if (!session) {
+    sendJson(response, 401, { ok: false, error: "Sign in to use the report assistant." });
+    return;
+  }
+  if (!isAiAdmin(session.memberId)) {
+    sendJson(response, 403, { ok: false, error: "The report assistant is limited to team admins." });
+    return;
+  }
+
+  const db = getSupabase();
+
+  if (action === "draft") {
+    if (!isAiConfigured()) {
+      sendJson(response, 503, { ok: false, error: "The report assistant is not configured yet." });
+      return;
+    }
+    const body = await readJsonBody(request);
+    if (!body) {
+      sendJson(response, 400, { ok: false, error: "Expected a JSON body." });
+      return;
+    }
+    const instruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+    if (!instruction) {
+      sendJson(response, 400, { ok: false, error: "Write what the report should say." });
+      return;
+    }
+    if (instruction.length > AI_MAX_INSTRUCTION_LENGTH) {
+      sendJson(response, 400, { ok: false, error: `Keep the instruction under ${AI_MAX_INSTRUCTION_LENGTH} characters.` });
+      return;
+    }
+
+    const pageId = typeof body.pageId === "string" && body.pageId ? body.pageId : null;
+    const parentId = typeof body.parentId === "string" && body.parentId ? body.parentId : null;
+    let page: Awaited<ReturnType<typeof getPageById>> = null;
+    if (pageId) {
+      page = await getPageById(db, pageId);
+      if (!page) {
+        sendJson(response, 404, { ok: false, error: "Page not found." });
+        return;
+      }
+      // Fail before spending a model call: this member could never apply it.
+      if (page.created_by_member_id !== session.memberId) {
+        sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
+        return;
+      }
+    }
+
+    if (aiRateLimitExceeded(session.memberId)) {
+      sendJson(response, 429, { ok: false, error: "Too many drafts in the last hour. Try again later." });
+      return;
+    }
+
+    let draft;
+    try {
+      draft = await requestAiDraft({ instruction, page });
+    } catch (error) {
+      if (error instanceof AiAssistantError) {
+        sendJson(response, 502, { ok: false, error: error.message });
+        return;
+      }
+      throw error;
+    }
+
+    if (draft.questions.length > 0 || draft.blocks.length === 0) {
+      sendJson(response, 200, {
+        ok: true,
+        needsInput: true,
+        questions: draft.questions.length > 0
+          ? draft.questions
+          : ["I need a little more detail before I can write this report."]
+      });
+      return;
+    }
+
+    const warnings = findUnverifiedNumbers(
+      draft.blocks,
+      `${instruction}\n${pagePlainText(page)}`
+    );
+
+    const row = await createAiDraft(db, {
+      memberId: session.memberId,
+      memberName: session.memberName,
+      instruction,
+      pageId: page ? page.id : null,
+      parentId,
+      mode: draft.mode,
+      title: draft.title,
+      blocks: draft.blocks,
+      summary: draft.summary,
+      warnings,
+      model: getAiModel(),
+      ttlSeconds: AI_DRAFT_TTL_SECONDS
+    });
+
+    sendJson(response, 200, {
+      ok: true,
+      needsInput: false,
+      draft: {
+        id: row.id,
+        mode: draft.mode,
+        title: draft.title,
+        blocks: draft.blocks,
+        summary: draft.summary,
+        warnings,
+        pageId: page ? page.id : null,
+        pageTitle: page ? page.title : null,
+        expiresAt: row.expires_at
+      }
+    });
+    return;
+  }
+
+  if (action === "apply") {
+    const body = await readJsonBody(request);
+    if (!body) {
+      sendJson(response, 400, { ok: false, error: "Expected a JSON body." });
+      return;
+    }
+    const draftId = typeof body.draftId === "string" ? body.draftId : "";
+    if (!draftId) {
+      sendJson(response, 400, { ok: false, error: "A draft id is required." });
+      return;
+    }
+
+    const row = await getAiDraft(db, draftId, session.memberId);
+    if (!row) {
+      sendJson(response, 404, { ok: false, error: "Draft not found. Generate a new one." });
+      return;
+    }
+    if (row.consumed_at) {
+      sendJson(response, 409, { ok: false, error: "This draft was already applied." });
+      return;
+    }
+    if (isDraftExpired(row)) {
+      sendJson(response, 410, { ok: false, error: "This draft expired. Generate a new one." });
+      return;
+    }
+
+    // Re-normalise on the way in: the stored row is trusted, but this keeps the
+    // write path identical to a manual save.
+    const blocks = sanitizeBlocks(row.blocks);
+    if (blocks.length === 0) {
+      sendJson(response, 400, { ok: false, error: "This draft has no content to apply." });
+      return;
+    }
+
+    if (row.page_id) {
+      const page = await getPageById(db, row.page_id);
+      if (!page) {
+        sendJson(response, 404, { ok: false, error: "The target page no longer exists." });
+        return;
+      }
+      if (page.created_by_member_id !== session.memberId) {
+        sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
+        return;
+      }
+      const content = row.mode === "append" ? [...page.content, ...blocks] : blocks;
+      const updated = await updatePage(db, page.id, { content, memberId: session.memberId });
+      await consumeAiDraft(db, row.id);
+      sendJson(response, 200, { ok: true, page: updated, mode: row.mode });
+      return;
+    }
+
+    const created = await createPage(db, {
+      parentId: row.parent_id,
+      title: row.title || "Untitled report",
+      content: blocks,
+      memberId: session.memberId,
+      memberName: session.memberName
+    });
+    await consumeAiDraft(db, row.id);
+    sendJson(response, 201, { ok: true, page: created, mode: "create" });
+    return;
+  }
+
+  sendJson(response, 400, { ok: false, error: `Unknown AI action: ${action}` });
+}
+
 // Profile lookup lives here (rather than its own function) to stay within the
 // Vercel Hobby plan limit of 12 serverless functions.
 export default async function handler(request: any, response: any) {
@@ -476,6 +704,11 @@ export default async function handler(request: any, response: any) {
 
     if (url.searchParams.get("resource") === "pages") {
       await handlePages(request, response, url);
+      return;
+    }
+
+    if (url.searchParams.get("resource") === "ai") {
+      await handleAiAssistant(request, response, url);
       return;
     }
 

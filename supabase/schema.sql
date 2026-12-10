@@ -437,3 +437,28 @@ create table if not exists public.pages (
 create index if not exists pages_parent_idx on public.pages(parent_id);
 create index if not exists pages_share_token_idx on public.pages(share_token);
 create index if not exists pages_updated_at_idx on public.pages(updated_at desc);
+
+-- Reporting assistant drafts. The model's blocks are stored here until the
+-- moderator confirms them, so `apply` can read the previewed content back by id
+-- instead of trusting blocks sent by the browser. A draft is single-use
+-- (`consumed_at`) and short-lived (`expires_at`, one hour by default).
+create table if not exists public.ai_drafts (
+  id uuid primary key default gen_random_uuid(),
+  member_id text not null,
+  member_name text not null,
+  instruction text not null,
+  page_id uuid references public.pages(id) on delete cascade,
+  parent_id uuid references public.pages(id) on delete set null,
+  mode text not null default 'replace' check (mode in ('replace', 'append', 'create')),
+  title text,
+  blocks jsonb not null default '[]'::jsonb,
+  summary text not null default '',
+  warnings jsonb not null default '[]'::jsonb,
+  model text,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  consumed_at timestamptz
+);
+
+create index if not exists ai_drafts_member_idx on public.ai_drafts(member_id, created_at desc);
+create index if not exists ai_drafts_page_idx on public.ai_drafts(page_id);
