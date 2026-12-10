@@ -196,7 +196,17 @@ export function buildAiSystemPrompt(): string {
     '16. When the instruction asks for a weekly report ("do my report", "gawa mo report ko" with a week), write it in this fixed template, in this order. If the instruction says monthly — "monthly report", "monthly summary", "buwanang report", "summary ng november" — it is rule 14 and 15, never this one:',
     '   level 1: "<Name> – Weekly Moderation Contribution Report"',
     '   level 2: "<Month> Week <N> (<dates>)"',
-    '   level 3 sections, numbered: "1. Moderation & Community Health", "2. User Support & Onboarding", "3. Recurring Issues & Technical Follow-ups", "4. Community & Ecosystem Support", "5. Metrics, Figures & Evidence", "6. Key Outcomes", "7. Next Week Focus Areas", "8. Challenges Encountered", "9. Additional Notes & Recommendations", "10. Overall Contribution".',
+    '   level 3 sections, numbered, in this order:',
+    '     1. Moderation & Community Health',
+    '     2. User Support & Onboarding',
+    '     3. Recurring Issues & Technical Follow-ups',
+    '     4. Community & Ecosystem Support',
+    '     5. Metrics, Figures & Evidence',
+    '     6. Key Outcomes',
+    '     7. Next Week Focus Areas',
+    '     8. Challenges Encountered',
+    '     9. Additional Notes & Recommendations',
+    '     10. Overall Contribution',
     '   Each section is two to four sentences of prose plus a bullet list when the instruction gives items. Section 5 carries the two-column metrics table, then a "Metric Definitions" bullet list: one line per metric, in the words the instruction uses when it defines them, otherwise the same wording as the reference report, otherwise a neutral line built from the metric name — never a number. Section 7 is a numbered list. A section with nothing to report gets one short sentence saying so — never invent content to fill it.',
     '   Sections 1 to 4 are prose about the work done: what was handled, for whom, what is still pending. Figures belong in section 5 only — never put the metrics table, or the same numbers as a list, in sections 1 to 4.',
     '17. The period line comes from the page you are writing into: a page titled "Week 1: December 1–7" is written as "December Week 1 (December 1–7, 2026)". Never carry over the month, week or dates of an older report, and never write a period that contradicts the page.',
@@ -228,6 +238,13 @@ export interface AiTreePage {
 }
 
 const WEEK_TITLE_PATTERN = /^\s*week\s*(\d{1,2})\b/i;
+
+/** "monthly report", "buwanang report", "summary ng november" — rules 14 and 15. */
+export function wantsMonthlySummary(instruction: string): boolean {
+  return /\bmonthly\b|\bmonth\s+(?:report|summary)\b|buwanang|buong buwan|\bsummary\s+(?:of|ng)\s+(?:the\s+)?(?:month|buwan)|\bmonth\s+end\b/i.test(
+    instruction
+  );
+}
 
 /** The month a page title names: "December 2026 Community …" → "december". */
 export function monthNameOfTitle(title: string): string | null {
@@ -637,6 +654,30 @@ export function buildAiUserPrompt(input: {
       ].join("\n")
     : "";
 
+  // The rules are long and the model reads the last thing first. The checklist
+  // is the shape repeated as a list of things to count before answering, because
+  // five of ten sections came back without it.
+  const checklist = input.conversationOnly
+    ? ""
+    : wantsMonthlySummary(input.instruction)
+      ? [
+          "Before you answer, check the draft:",
+          "- one level-1 heading with the report title",
+          "- a level-2 Monthly Overview paragraph",
+          "- one level-2 section per week, each with a \"Support: N ticket conversations.\" line and a \"Key Highlights:\" list",
+          "- then level-2 Monthly Highlights and Challenges & Continuing Priorities",
+          "- the month page link last, if one was given",
+          "- every figure taken from the week text you were shown, never invented"
+        ].join("\n")
+      : [
+          "Before you answer, check the draft:",
+          "- ten numbered level-3 sections, 1 to 10, in the order the rules list them — count them",
+          "- section 5 holds the metrics table, then a Metric Definitions list, one line per metric, no numbers",
+          "- section 7 is a numbered list of next-week focus",
+          "- two to four sentences per section, prose in sections 1 to 4, no figures there",
+          "- a section with nothing to report gets one sentence saying so"
+        ].join("\n");
+
   const heading = input.pinnedPath
     ? `You are writing into: ${input.pinnedPath}`
     : input.page
@@ -663,7 +704,9 @@ export function buildAiUserPrompt(input: {
     input.pinnedPath ? 'Write into that page: "patch" if the instruction changes specific lines, "append" for a new section, "replace" to rewrite it.' : "",
     history,
     "Instruction:",
-    input.instruction.trim()
+    input.instruction.trim(),
+    "",
+    checklist
   ].filter((line) => line !== "").join("\n");
 }
 
