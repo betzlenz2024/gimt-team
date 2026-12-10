@@ -2288,3 +2288,99 @@ test("the previous month page reaches the model as the reference", async (t) => 
   assert.match(lastModelPrompt, /Week 4: 40 support ticket conversations handled/);
   assert.doesNotMatch(lastModelPrompt, /House example/);
 });
+
+
+test("a November report is never drafted onto a December page", async () => {
+  reset();
+  const cookie = await sessionCookie("rosa", "Rosa");
+  const admins = process.env.AI_ASSISTANT_ADMINS;
+  process.env.AI_ASSISTANT_ADMINS = "betz,rosa";
+
+  const december = await createPage(cookie, "December 2026", [{ type: "paragraph", text: "cover" }], null);
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "replace",
+    targetPageId: december,
+    blocks: [{ type: "paragraph", text: "November Week 4 report." }]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "gawa mo report ko week 4 of november", openPageId: december }
+  });
+
+  if (admins === undefined) delete process.env.AI_ASSISTANT_ADMINS;
+  else process.env.AI_ASSISTANT_ADMINS = admins;
+
+  const body = drafted.json();
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(body.needsInput, true, "it asks instead of drafting");
+  assert.equal(body.draft, undefined);
+  assert.match(body.questions.join(" "), /you asked for november/i);
+});
+
+test("replacing a page that holds subpages says so in the warning", async () => {
+  reset();
+  const cookie = await sessionCookie("sol", "Sol");
+  const admins = process.env.AI_ASSISTANT_ADMINS;
+  process.env.AI_ASSISTANT_ADMINS = "betz,sol";
+
+  const root = await createPage(cookie, "Betz Lenz – Community Moderation Coordination Reports", [
+    { type: "paragraph", text: "archive" }
+  ], null);
+  await createPage(cookie, "December 2026", [{ type: "paragraph", text: "cover" }], root);
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "replace",
+    targetPageId: root,
+    blocks: [{ type: "paragraph", text: "One week report." }]
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "replace this with my week 4 report", openPageId: root }
+  });
+
+  if (admins === undefined) delete process.env.AI_ASSISTANT_ADMINS;
+  else process.env.AI_ASSISTANT_ADMINS = admins;
+
+  const draft = drafted.json().draft;
+  assert.ok(draft, "the draft is still offered");
+  assert.match(draft.warnings.join(" "), /holds 1 subpage: applying this removes them/);
+});
+
+test("the open page is not the shape when it belongs to another month", async () => {
+  reset();
+  const cookie = await sessionCookie("tess", "Tess");
+  const admins = process.env.AI_ASSISTANT_ADMINS;
+  process.env.AI_ASSISTANT_ADMINS = "betz,tess";
+
+  const november = await createPage(cookie, "November 2026", [
+    { type: "paragraph", text: "November Week 4: 40 support ticket conversations." }
+  ], null);
+  const december = await createPage(cookie, "December 2026", [
+    { type: "paragraph", text: "December cover note." }
+  ], null);
+
+  nextModelReply = { ...REPORT_REPLY, mode: "create", targetPath: ["November 2026", "Week 4: November 24–30"] };
+
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "gawa mo report ko week 4 of november", openPageId: december }
+  });
+
+  if (admins === undefined) delete process.env.AI_ASSISTANT_ADMINS;
+  else process.env.AI_ASSISTANT_ADMINS = admins;
+
+  assert.match(
+    lastModelPrompt,
+    /Reference report \(read-only[^\n]*November 2026/,
+    "the shape is the November page, not the open December one"
+  );
+  assert.match(lastModelPrompt, /November Week 4: 40 support ticket conversations/);
+  assert.ok(november);
+});

@@ -521,8 +521,19 @@ A page the moderator opened and named explicitly still wins over the previous
 report: that choice is deliberate.
 
 A month whose weeks are **blocks inside one page** has no week pages at all, so
-the page holding the previous month's report becomes the shape instead. That is
-the common tree here: one page per month, the weekly reports written inside it.
+that month page — and, for the first week, the page of the month before — is the
+shape instead. That is the common tree here: one page per month, the weekly
+reports written inside it.
+
+The open page is only a shape when it belongs to the month being written: with
+the December page open, "week 4 of november" copies November, not December.
+
+Two drafts are refused before they reach the panel:
+
+| Draft | Answer |
+|---|---|
+| A November report onto a page titled for another month | A question, not a draft |
+| A replace that would also drop subpages | Allowed, but the warning names the subpage count |
 
 When the tree has no earlier report page to copy — a month whose weeks are
 blocks inside one page has no week pages — the assistant falls back to a
