@@ -37,6 +37,7 @@ import {
   normaliseHistory,
   requestAiDraft,
   isConversationalInstruction,
+  monthNameOfTitle,
   parseReportPeriod,
   findPreviousReportPageId,
   resolveDraftPath,
@@ -724,14 +725,21 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // section goes, how the metrics were defined last time, what the previous
     // week promised for this one. The model sees one page at a time, so without
     // this it writes a thin report even when the instruction is thin.
+    const period = parseReportPeriod(instruction);
     const previousReportId = findPreviousReportPageId(
       summaries.map((row) => ({ id: row.id, parentId: row.parent_id, title: row.title || "" })),
       blocksById,
-      parseReportPeriod(instruction),
+      period,
       [outlinedPageId, explicitPageId].filter((id): id is string => Boolean(id))
     );
     const previousReportPage = previousReportId ? await getPageById(db, previousReportId) : null;
-    if (previousReportPage) referencePath = pathOf(previousReportPage.id);
+
+    // The open page is a shape only when it belongs to the period being written.
+    // "November week 4" with the December page open used to copy December.
+    const openPageMonth = openReferencePage ? monthNameOfTitle(openReferencePage.title || "") : null;
+    const openPageFits = !period.monthName || !openPageMonth || openPageMonth === period.monthName;
+    const shapePage = (openPageFits ? openReferencePage : null) ?? previousReportPage;
+    if (shapePage) referencePath = pathOf(shapePage.id);
 
     if (aiRateLimitExceeded(aiRequestTimes, session.memberId, AI_RATE_MAX_REQUESTS)) {
       sendJson(response, 429, { ok: false, error: "Too many assistant requests in the last hour. Try again later." });
@@ -745,14 +753,14 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         page,
         candidates,
         openPageId: outlinedPageId,
-        referencePage: openReferencePage ?? previousReportPage,
+        referencePage: shapePage,
         referencePath,
         // The tree does not always have week pages to copy: a month whose weeks
         // are blocks inside one page has nothing to read, so the house example
         // is what keeps the report from collapsing to a sentence per section.
         // Never on a greeting: the example is a report, and a report is not the
         // answer to "good evening".
-        exampleReport: conversationOnly || openReferencePage || previousReportPage ? null : REPORT_EXAMPLE,
+        exampleReport: conversationOnly || shapePage ? null : REPORT_EXAMPLE,
         conversationOnly,
         pageOutline,
         subpageText,
@@ -832,6 +840,32 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       }
     }
 
+    // Two drafts that look right and are not. A page that holds subpages is a
+    // container: replacing it would delete the tree under it. And a report for
+    // November does not belong on a December page. Both are answered with a
+    // question instead of a draft, so the moderator decides.
+    let replaceDropsSubpages = 0;
+    if (targetPage && payload.blocks.length > 0) {
+      const targetMonth = monthNameOfTitle(targetPage.title || "");
+      const children = summaries.filter((row) => row.parent_id === targetPage.id).length;
+      if (period.monthName && targetMonth && targetMonth !== period.monthName) {
+        sendJson(response, 200, {
+          ok: true,
+          needsInput: true,
+          questions: [
+            `You asked for ${period.monthName}, but "${targetPage.title}" is a ${targetMonth} page. `
+            + "Which page should this report go to?"
+          ]
+        });
+        return;
+      }
+      if (target.mode === "replace" && children > 0) {
+        // Allowed, because the moderator still has to press Proceed — but the
+        // warning has to say what else goes with the content.
+        replaceDropsSubpages = children;
+      }
+    }
+
     // A conversational turn: the model answered without proposing content, so
     // nothing is stored and nothing can be applied. This is the "just talk to
     // it" path, and it must run before the needs-input check below.
@@ -854,6 +888,11 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     }
 
     const warnings: string[] = [];
+    if (replaceDropsSubpages > 0) {
+      warnings.push(
+        `This page holds ${replaceDropsSubpages} subpage${replaceDropsSubpages === 1 ? "" : "s"}: applying this removes them as well.`
+      );
+    }
     if (explicitPageId && payload.mode === "create" && target.mode === "replace") {
       warnings.push(
         "The assistant wanted to write a new page, but the page you picked is used instead: applying this replaces its content."

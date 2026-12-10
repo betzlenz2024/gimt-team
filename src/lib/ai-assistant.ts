@@ -193,7 +193,7 @@ export function buildAiSystemPrompt(): string {
     '13. If the moderator says you were wrong, re-read the tree and correct yourself in "reply" with what it actually shows. A correction is never answered with "questions".',
     '14. When the instruction asks for a monthly summary of a month page, read the text of the weeks under it and write a NEW page: mode "create" with newPageParentId set to that month. Title it "<Month> <Year> Summary". Do not overwrite the month page and do not copy the weeks verbatim — summarise them. If one of the child pages is itself a summary, ignore it and read the weeks.',
     '15. A monthly summary is laid out like this: a level-1 heading with the report title, then a level-2 "Monthly Overview" paragraph, then one level-2 section per week ("Week 1: December 1–7") holding a "Support: N ticket conversations." line and a "Key Highlights:" list, then level-2 "Monthly Highlights" and "Challenges & Continuing Priorities". Close with the month page link when you were given one. Take every figure from the week text you were shown; if a week has no support figure, say so instead of inventing one.',
-    '16. When the instruction asks for a weekly report ("do my report", "gawa mo report ko"), write it in this fixed template, in this order:',
+    '16. When the instruction asks for a weekly report ("do my report", "gawa mo report ko" with a week), write it in this fixed template, in this order. If the instruction says monthly — "monthly report", "monthly summary", "buwanang report", "summary ng november" — it is rule 14 and 15, never this one:',
     '   level 1: "<Name> – Weekly Moderation Contribution Report"',
     '   level 2: "<Month> Week <N> (<dates>)"',
     '   level 3 sections, numbered: "1. Moderation & Community Health", "2. User Support & Onboarding", "3. Recurring Issues & Technical Follow-ups", "4. Community & Ecosystem Support", "5. Metrics, Figures & Evidence", "6. Key Outcomes", "7. Next Week Focus Areas", "8. Challenges Encountered", "9. Additional Notes & Recommendations", "10. Overall Contribution".',
@@ -228,6 +228,20 @@ export interface AiTreePage {
 }
 
 const WEEK_TITLE_PATTERN = /^\s*week\s*(\d{1,2})\b/i;
+
+/** The month a page title names: "December 2026 Community …" → "december". */
+export function monthNameOfTitle(title: string): string | null {
+  const text = title.trim().toLowerCase();
+  return MONTH_NAMES.find((name) => new RegExp(`^\\s*${name}\\b`).test(text)) ?? null;
+}
+
+/** "december" → "november", "january" → "december". */
+export function previousMonthOf(monthName: string | null): string | null {
+  if (!monthName) return null;
+  const index = MONTH_NAMES.indexOf(monthName.toLowerCase());
+  if (index < 0) return null;
+  return MONTH_NAMES[(index + MONTH_NAMES.length - 1) % MONTH_NAMES.length];
+}
 
 export function weekNumberOf(title: string): number | null {
   const match = WEEK_TITLE_PATTERN.exec(title);
@@ -311,8 +325,22 @@ export function findPreviousReportPageId(
       const lastWeek = weeksUnder(siblings[index]).sort(byWeekDesc).find(hasContent);
       if (lastWeek) return lastWeek.id;
     }
-    return null;
+
+    // This tree keeps the weeks as blocks inside the month page, so the month
+    // page is where the earlier reports are.
+    if (hasContent(monthPage)) return monthPage.id;
   }
+
+  // A month whose weeks are blocks inside one page has no week pages at all:
+  // the report before this one is that page, so the page itself is the shape.
+  const previousMonth = previousMonthOf(period.monthName);
+  if (previousMonth) {
+    const holder = [...pages].reverse().find(
+      (page) => new RegExp(`^\\s*${previousMonth}\\b`, "i").test(page.title) && hasContent(page)
+    );
+    if (holder) return holder.id;
+  }
+  if (monthPage) return null;
 
   // No month named: the newest report that is not the one being written.
   const newestFirst = weekPages.filter(hasContent).reverse();
