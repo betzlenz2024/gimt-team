@@ -25,6 +25,7 @@ let modelReplies = [];
 let finishReasonOverride = null;
 let modelCalls = 0;
 let lastModelPrompt = "";
+let lastModelBody = null;
 /** The system message: the rules, which are not part of the user prompt. */
 let lastSystemPrompt = "";
 /** Every prompt sent during the test, in order: the second pass sends a second one. */
@@ -74,6 +75,7 @@ globalThis.fetch = async (input, init = {}) => {
     const body = JSON.parse(init.body);
     lastModelPrompt = body.messages?.[1]?.content ?? "";
     lastSystemPrompt = body.messages?.[0]?.content ?? "";
+    lastModelBody = body;
     modelPrompts.push(lastModelPrompt);
     const reply = modelReplies.length > 0 ? modelReplies.shift() : nextModelReply;
     if (!reply) return jsonResponse({ error: "no reply queued" }, 500);
@@ -181,6 +183,7 @@ const reset = () => {
   modelReplies = [];
   finishReasonOverride = null;
   lastModelPrompt = "";
+  lastModelBody = null;
   lastSystemPrompt = "";
   modelPrompts = [];
 };
@@ -1467,4 +1470,120 @@ test("share links in the prompt are absolute when the site is known", async () =
   }
 
   assert.match(lastModelPrompt, /https:\/\/gimtteam\.vercel\.app\/\?page=abc123token/);
+});
+
+
+test("a weekly report is asked for in the fixed ten-section template", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  await createPage(cookie, "Week 1: December 1–7", [], null);
+  nextModelReply = REPORT_REPLY;
+
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december" }
+  });
+
+  // The template itself is in the system prompt, in the order it must be used.
+  const sections = [
+    "1. Moderation & Community Health",
+    "2. User Support & Onboarding",
+    "3. Recurring Issues & Technical Follow-ups",
+    "4. Community & Ecosystem Support",
+    "5. Metrics, Figures & Evidence",
+    "6. Key Outcomes",
+    "7. Next Week Focus Areas",
+    "8. Challenges Encountered",
+    "9. Additional Notes & Recommendations",
+    "10. Overall Contribution"
+  ];
+  let cursor = -1;
+  for (const section of sections) {
+    const at = lastSystemPrompt.indexOf(section);
+    assert.ok(at > cursor, `${section} appears, and in order`);
+    cursor = at;
+  }
+  assert.match(lastSystemPrompt, /Weekly Moderation Contribution Report/);
+  assert.match(lastSystemPrompt, /never invent content to fill it/);
+});
+
+test("the period line is taken from the page, not from an older report", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  await createPage(cookie, "Week 1: December 1–7", [], null);
+  nextModelReply = REPORT_REPLY;
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "do my report for week 1 of december" }
+  });
+  assert.match(lastSystemPrompt, /The period line comes from the page you are writing into/);
+  assert.match(lastSystemPrompt, /Never carry over the month, week or dates of an older report/);
+});
+
+test("the reply may be 60,000 characters: max_tokens is set, not left to the default", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  await createPage(cookie, "Week 1: December 1–7", [], null);
+  nextModelReply = REPORT_REPLY;
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "do my report" }
+  });
+  assert.equal(lastModelBody.max_tokens, 16384, "16,384 tokens is about 60,000 characters");
+  assert.equal(lastModelBody.temperature, 0.2);
+});
+
+test("a whole 8,000-character report is read back, not cut at 6,000", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const blocks = Array.from({ length: 40 }, (_, index) => ({
+    type: "paragraph",
+    text: `Section ${index + 1}. ${"Support and moderation detail for the week. ".repeat(4)}`.slice(0, 200)
+  }));
+  const pageId = await createPage(cookie, "Week 4 of November", blocks);
+  const stored = store.pages.find((page) => page.id === pageId).content;
+  assert.equal(stored.length, 40);
+  const total = stored.reduce((sum, block) => sum + block.text.length, 0);
+  assert.ok(total > 6000 && total < 24000, `fixture is ${total} characters`);
+
+  nextModelReply = {
+    reply: "Updated the closing line.",
+    mode: "patch", blocks: [], summary: "Updates the closing line.", questions: [],
+    operations: [{ op: "update", id: stored[39].id, text: "Section 40. Updated." }]
+  };
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "ayusin mo yung huling linya", pageId }
+  });
+
+  assert.doesNotMatch(lastModelPrompt, /\[truncated\]/, "the page is not cut at 6,000 characters");
+  assert.match(lastModelPrompt, /Section 40\./, "the last block reaches the model");
+});
+
+test("the whole report goes back to the model when it is moved to another page", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  await createPage(cookie, "Week 1: December 1–7", [], null);
+  const report = Array.from({ length: 200 }, (_, index) => `Paragraph ${index + 1}: support and moderation detail for the week.`).join("\n");
+  assert.ok(report.length > 1200, "longer than the old 1,200-character history cap");
+
+  nextModelReply = REPORT_REPLY;
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction: "ilagay mo ito sa week 1 ng december",
+      history: [
+        { role: "user", content: "Please do my report week 4 of november" },
+        { role: "assistant", content: `The report I wrote, not applied yet:\n${report}` }
+      ]
+    }
+  });
+
+  assert.match(lastModelPrompt, /Paragraph 200: support and moderation detail for the week\./,
+    "the last line of the report survives the history budget");
 });

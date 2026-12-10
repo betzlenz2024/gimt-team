@@ -213,7 +213,10 @@ function renderTranscript() {
   transcriptEl.scrollTop = transcriptEl.scrollHeight;
 }
 
-/** A pending draft as plain text, so "change the 40 to 55" has something to point at. */
+/**
+ * A draft as plain text. It goes back to the model on the next turn, so
+ * "ilagay mo ito sa week 1" has the whole report to move — not a summary of it.
+ */
 function draftHistoryText(draft) {
   const lines = [];
   for (const block of draft.blocks || []) {
@@ -226,8 +229,14 @@ function draftHistoryText(draft) {
   for (const operation of draft.operations || []) {
     lines.push(`${operation.op}: ${operation.after || operation.before || ""}`);
   }
-  const text = lines.join("\n").trim().slice(0, 1200);
-  return text ? `Draft I proposed (not applied yet):\n${text}` : "";
+  const text = lines.join("\n").trim().slice(0, 60000);
+  if (!text) return "";
+  return draftLabel(draft) + text;
+}
+
+function draftLabel(draft) {
+  return draft.applied ? "The report I wrote, as applied:\n" : "The report I wrote, not applied yet:\n";
+
 }
 
 /** The conversation the server replays to the model. Capped by the server too. */
@@ -236,8 +245,8 @@ function buildHistory() {
   for (const turn of turns) {
     if (turn.kind === "user") messages.push({ role: "user", content: turn.text });
     else if (turn.kind === "reply") messages.push({ role: "assistant", content: turn.text });
-    else if (turn.kind === "draft" && turn.state === "pending") {
-      const text = draftHistoryText(turn.draft);
+    else if (turn.kind === "draft" && (turn.state === "pending" || turn.state === "applied")) {
+      const text = draftHistoryText({ ...turn.draft, applied: turn.state === "applied" });
       if (text) messages.push({ role: "assistant", content: text });
     }
   }

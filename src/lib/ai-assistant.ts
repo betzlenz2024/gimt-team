@@ -42,16 +42,22 @@ export class AiAssistantError extends Error {}
 export const AI_DRAFT_TTL_SECONDS = 3600;
 export const AI_MAX_INSTRUCTION_LENGTH = 6000;
 export const AI_MAX_HISTORY_MESSAGES = 12;
-export const AI_MAX_HISTORY_CHARS = 2000;
+export const AI_MAX_HISTORY_CHARS = 60000;
+/** Total across all replayed turns, so twelve long reports cannot fill the prompt. */
+export const AI_MAX_HISTORY_TOTAL_CHARS = 90000;
 export const AI_MAX_REPLY_LENGTH = 2000;
 
 const DEFAULT_MODEL = "gpt-4o-mini";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const MAX_SUMMARY_LENGTH = 300;
 const MAX_QUESTIONS = 5;
-const MAX_CONTEXT_LENGTH = 6000;
+const MAX_CONTEXT_LENGTH = 24000;
 const MAX_OUTLINE_BLOCKS = 120;
-const MAX_OUTLINE_TEXT = 240;
+/**
+ * How much of each block the model reads back. 240 characters cut a report
+ * paragraph mid-sentence, so a "replace" would rewrite what it never saw.
+ */
+const MAX_OUTLINE_TEXT = 1200;
 const MAX_OPERATIONS = 40;
 const REQUEST_TIMEOUT_MS = 60000;
 
@@ -84,7 +90,20 @@ export function normaliseHistory(raw: unknown): AiChatMessage[] {
     if (!text) continue;
     kept.push({ role, content: text });
   }
-  return kept.slice(-AI_MAX_HISTORY_MESSAGES);
+
+  // Walk backwards so the newest turn is always kept in full and the budget is
+  // spent on the recent conversation rather than on the oldest report.
+  const recent = kept.slice(-AI_MAX_HISTORY_MESSAGES);
+  const bounded: AiChatMessage[] = [];
+  let budget = AI_MAX_HISTORY_TOTAL_CHARS;
+  for (let index = recent.length - 1; index >= 0; index -= 1) {
+    const message = recent[index];
+    if (budget <= 0) break;
+    const content = message.content.length > budget ? message.content.slice(0, budget) : message.content;
+    budget -= content.length;
+    bounded.unshift({ role: message.role, content });
+  }
+  return bounded;
 }
 
 function getAiBaseUrl(): string {
@@ -148,7 +167,7 @@ export function buildAiSystemPrompt(): string {
     '4. Put metrics in a table with two columns (Metric | Value) unless the instruction asks for something else.',
     '5. Stay faithful to the instruction. Do not upgrade "reported" to "resolved", and do not add work that was not mentioned.',
     '6. "summary" is one sentence describing what changes.',
-    '7. Use heading level 2 for a report title and level 3 for sections.',
+    '7. Headings: level 1 for a report title, level 2 for its period line, level 3 for numbered sections. Body text is Markdown: "- " for bullets, "1. " for numbered items, **bold** for labels, [text](url) for links. Never write "#" or "|" inside a paragraph — use heading and table blocks.',
     '8. For "patch", never use an id that is not in the outline, and never send an empty "text" — use "delete" instead.',
     '9. A "Reference page" is there for shape only: never put its block ids in an operation, and never copy its figures or facts unless the instruction repeats them.',
     '10. Always fill "reply" with one to three plain sentences, even when you also write content. A greeting, a question about the page, or a request to explain something is answered in "reply" only: leave "blocks" and "operations" empty, and leave "questions" empty too.',
@@ -156,7 +175,14 @@ export function buildAiSystemPrompt(): string {
     '12. A page has a report when it, or any page under it, has blocks. A month marked "no text of its own" whose weeks carry blocks HAS a report — never call it missing. Only pages marked "empty" or "nothing written anywhere" are missing. When asked which months or weeks still have no report, read the tree, name the exact pages, and quote the counts you used, e.g. "August 2026: 12 blocks across 4 weeks". Never ask the moderator to list pages you were given.',
     '13. If the moderator says you were wrong, re-read the tree and correct yourself in "reply" with what it actually shows. A correction is never answered with "questions".',
     '14. When the instruction asks for a monthly summary of a month page, read the text of the weeks under it and write a NEW page: mode "create" with newPageParentId set to that month. Title it "<Month> <Year> Summary". Do not overwrite the month page and do not copy the weeks verbatim — summarise them. If one of the child pages is itself a summary, ignore it and read the weeks.',
-    '15. A monthly summary is laid out like this: a level-2 heading with the report title, then a level-3 "Monthly Overview" paragraph, then one level-3 section per week ("Week 1: December 1–7") holding a "Support: N ticket conversations." line and a "Key Highlights:" list, then level-3 "Monthly Highlights" and "Challenges & Continuing Priorities". Close with the month page link when you were given one. Take every figure from the week text you were shown; if a week has no support figure, say so instead of inventing one.'
+    '15. A monthly summary is laid out like this: a level-1 heading with the report title, then a level-2 "Monthly Overview" paragraph, then one level-2 section per week ("Week 1: December 1–7") holding a "Support: N ticket conversations." line and a "Key Highlights:" list, then level-2 "Monthly Highlights" and "Challenges & Continuing Priorities". Close with the month page link when you were given one. Take every figure from the week text you were shown; if a week has no support figure, say so instead of inventing one.',
+    '16. When the instruction asks for a weekly report ("do my report", "gawa mo report ko"), write it in this fixed template, in this order:',
+    '   level 1: "<Name> – Weekly Moderation Contribution Report"',
+    '   level 2: "<Month> Week <N> (<dates>)"',
+    '   level 3 sections, numbered: "1. Moderation & Community Health", "2. User Support & Onboarding", "3. Recurring Issues & Technical Follow-ups", "4. Community & Ecosystem Support", "5. Metrics, Figures & Evidence", "6. Key Outcomes", "7. Next Week Focus Areas", "8. Challenges Encountered", "9. Additional Notes & Recommendations", "10. Overall Contribution".',
+    '   Each section is two to four sentences of prose plus a bullet list when the instruction gives items. Section 5 carries the two-column metrics table, then a short "Metric Definitions" bullet list. Section 7 is a numbered list. A section with nothing to report gets one short sentence saying so — never invent content to fill it.',
+    '17. The period line comes from the page you are writing into: a page titled "Week 1: December 1–7" is written as "December Week 1 (December 1–7, 2026)". Never carry over the month, week or dates of an older report, and never write a period that contradicts the page.',
+    '18. When the moderator says to put the report you just wrote into a named page ("ilagay mo ito sa week 1 ng december"), target that page and send the whole report again in "blocks" — do not summarise it and do not send only a part. Use "replace" when that page already has content and "create" when it does not. The figures stay exactly as they were.'
   ].join("\n");
 }
 
@@ -324,8 +350,8 @@ function clip(value: string, limit: number): string {
 
 /** How many child pages are shown in full, and how much of each. */
 export const AI_SUBPAGE_MAX_PAGES = 8;
-export const AI_SUBPAGE_TEXT_LIMIT = 3000;
-export const AI_SUBPAGE_TOTAL_LIMIT = 12000;
+export const AI_SUBPAGE_TEXT_LIMIT = 8000;
+export const AI_SUBPAGE_TOTAL_LIMIT = 32000;
 
 export interface AiSubpage {
   title: string;
@@ -789,6 +815,9 @@ export async function requestAiDraft(input: {
         },
         body: JSON.stringify({
           model: getAiModel(),
+          // ~60,000 characters of report. The provider's ceiling for
+          // gpt-4o-mini is 16,384 output tokens; anything above it is rejected.
+          max_tokens: 16384,
           temperature: 0.2,
           response_format: { type: "json_object" },
           messages: [
