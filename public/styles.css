@@ -2016,6 +2016,13 @@ body.pg-ai-open .pg-ai-fab { display: none; }
   font-size: 13.5px; line-height: 1.45; white-space: pre-wrap;
 }
 .pg-ai-turn-ai { max-width: 100%; }
+.pg-ai-bubble-ai {
+  max-width: 90%;
+  border-radius: 16px 16px 16px 4px;
+  background: rgb(248 250 252);
+  color: rgb(15 23 42);
+  border: 1px solid var(--line);
+}
 
 .pg-ai-composer {
   flex: 0 0 auto;
