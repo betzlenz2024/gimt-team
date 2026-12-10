@@ -166,6 +166,9 @@ function renderTurn(turn) {
   if (turn.kind === "error") {
     return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-error">${escapeHtml(turn.message)}</p></div>`;
   }
+  if (turn.kind === "reply") {
+    return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-bubble pg-ai-bubble-ai">${escapeHtml(turn.text)}</p></div>`;
+  }
   if (turn.kind === "note") {
     return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-note">${turn.message}</p></div>`;
   }
@@ -176,8 +179,8 @@ function renderTranscript() {
   if (!transcriptEl) return;
   if (!turns.length) {
     transcriptEl.innerHTML = `<div class="pg-ai-empty">
-      <strong>Ask for a report</strong>
-      Say what it should contain. Nothing is written until you press Proceed.
+      <strong>Talk to the assistant</strong>
+      Ask a question, or describe the report you need. Nothing is written until you press Proceed.
     </div>`;
     return;
   }
@@ -185,12 +188,43 @@ function renderTranscript() {
   transcriptEl.scrollTop = transcriptEl.scrollHeight;
 }
 
+/** A pending draft as plain text, so "change the 40 to 55" has something to point at. */
+function draftHistoryText(draft) {
+  const lines = [];
+  for (const block of draft.blocks || []) {
+    if (block.type === "table" && block.table) {
+      for (const row of block.table.rows) lines.push(`| ${row.join(" | ")} |`);
+    } else if (block.text) {
+      lines.push(block.text);
+    }
+  }
+  for (const operation of draft.operations || []) {
+    lines.push(`${operation.op}: ${operation.after || operation.before || ""}`);
+  }
+  const text = lines.join("\n").trim().slice(0, 1200);
+  return text ? `Draft I proposed (not applied yet):\n${text}` : "";
+}
+
+/** The conversation the server replays to the model. Capped by the server too. */
+function buildHistory() {
+  const messages = [];
+  for (const turn of turns) {
+    if (turn.kind === "user") messages.push({ role: "user", content: turn.text });
+    else if (turn.kind === "reply") messages.push({ role: "assistant", content: turn.text });
+    else if (turn.kind === "draft" && turn.state === "pending") {
+      const text = draftHistoryText(turn.draft);
+      if (text) messages.push({ role: "assistant", content: text });
+    }
+  }
+  return messages.slice(-12);
+}
+
 function renderComposer() {
-  const button = $("#pg-ai-generate");
+  const button = $("#pg-ai-send");
   const disabled = busy || !status?.configured;
   if (button) {
     button.disabled = disabled;
-    button.textContent = busy ? "Thinking…" : "✨ Generate draft";
+    button.textContent = busy ? "Thinking…" : "Send";
   }
   if (inputEl) inputEl.disabled = disabled;
   if (selectEl) selectEl.disabled = busy;
@@ -242,6 +276,8 @@ async function generate() {
     return;
   }
 
+  // Built before the new turn is pushed, so the instruction is not sent twice.
+  const history = buildHistory();
   pushTurn({ kind: "user", text: instruction });
   if (inputEl) inputEl.value = "";
   busy = true;
@@ -251,13 +287,17 @@ async function generate() {
     const data = await postJson(`${AI_API}&action=draft`, {
       instruction,
       pageId: targetPageId || null,
-      openPageId: page ? page.id : null
+      openPageId: page ? page.id : null,
+      history
     });
+    if (data.reply) pushTurn({ kind: "reply", text: data.reply });
     if (data.needsInput) {
       pushTurn({ kind: "questions", draft: { questions: data.questions || [] } });
-    } else {
+    } else if (data.draft) {
       supersedePendingDrafts();
       pushTurn({ kind: "draft", state: "pending", draft: data.draft });
+    } else if (!data.reply) {
+      pushTurn({ kind: "error", message: "The assistant returned nothing. Try again." });
     }
   } catch (error) {
     pushTurn({ kind: "error", message: error instanceof Error ? error.message : String(error) });
@@ -304,7 +344,7 @@ function wireEvents() {
     if (overlay && !overlay.hidden) closeAssistant({ fromHistory: true });
   });
 
-  $("#pg-ai-generate")?.addEventListener("click", () => generate());
+  $("#pg-ai-send")?.addEventListener("click", () => generate());
   selectEl?.addEventListener("change", () => {
     targetPageId = selectEl.value;
     renderComposer();

@@ -393,10 +393,14 @@ them is refused. The preview says where the shape came from, and a page owned by
 someone else is never used as a reference.
 
 The assistant opens from a **✨ Assistant** toggle on the Pages tab: a full-screen
-sheet on a phone, a centred column on a desktop. The transcript inside it is
-display-only — the model is stateless, so each request carries the instruction
-and one page, and earlier turns are never re-sent. `Esc`, the ✕, the backdrop and
+sheet on a phone, a centred column on a desktop. `Esc`, the ✕, the backdrop and
 the phone's back gesture all close it without losing the session.
+
+It is a conversation, not a one-shot command. Every message is answered in
+`reply`, and the last twelve turns are replayed as context, so "change the 40 to
+55" refers to the draft above it. A turn that only talks stores nothing; a turn
+that proposes page content returns a draft, which is still written only after
+**Proceed**.
 
 It can also edit what is already on a page. If the instruction changes specific
 lines, the draft is a **patch**: a list of `update`, `delete` and `insert_after`
@@ -446,8 +450,11 @@ Other rules worth knowing:
 
 Set `OPENAI_API_KEY` to turn it on (`AI_MODEL` defaults to `gpt-4o-mini`, and
 `AI_BASE_URL` overrides the endpoint for a compatible provider). Without a key
-the endpoint answers `503` and the sheet says it is not configured. Drafts are
-capped at 20 per member per hour.
+the endpoint answers `503` and the sheet says it is not configured.
+
+Two budgets per member per hour: 60 requests (every message is a model call) and
+20 stored drafts. They are separate on purpose — a long conversation must not
+use up the right to write a report.
 
 ### Running the tests
 

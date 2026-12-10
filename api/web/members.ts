@@ -26,6 +26,7 @@ import {
   isAiAdmin,
   isAiConfigured,
   pagePlainText,
+  normaliseHistory,
   requestAiDraft,
   resolveDraftTarget,
   type PageCandidate
@@ -487,18 +488,23 @@ function collectSubpageIds(blocks: PageBlock[]): Set<string> {
 // different content between the confirmation and the write.
 
 const AI_RATE_WINDOW_MS = 60 * 60 * 1000;
+// Two budgets: every message costs a model call, but only a stored draft costs
+// a review. A conversation must not use up the right to write a report.
+const AI_RATE_MAX_REQUESTS = 60;
 const AI_RATE_MAX_DRAFTS = 20;
+const aiRequestTimes = new Map<string, number[]>();
 const aiDraftTimes = new Map<string, number[]>();
 
-function aiRateLimitExceeded(memberId: string): boolean {
+/** Counts this request against a bucket and says whether it was already full. */
+function aiRateLimitExceeded(times: Map<string, number[]>, memberId: string, max: number): boolean {
   const now = Date.now();
-  const recent = (aiDraftTimes.get(memberId) ?? []).filter((at) => now - at < AI_RATE_WINDOW_MS);
-  if (recent.length >= AI_RATE_MAX_DRAFTS) {
-    aiDraftTimes.set(memberId, recent);
+  const recent = (times.get(memberId) ?? []).filter((at) => now - at < AI_RATE_WINDOW_MS);
+  if (recent.length >= max) {
+    times.set(memberId, recent);
     return true;
   }
   recent.push(now);
-  aiDraftTimes.set(memberId, recent);
+  times.set(memberId, recent);
   return false;
 }
 
@@ -548,6 +554,13 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       return;
     }
 
+    const history = normaliseHistory(body.history);
+    // Only what the moderator typed counts as a source of figures; the model's
+    // own earlier words must not become evidence for a later draft.
+    const historyText = history
+      .filter((message) => message.role === "user")
+      .map((message) => message.content)
+      .join("\n");
     const explicitPageId = typeof body.pageId === "string" && body.pageId ? body.pageId : null;
     const requestedOpenId = typeof body.openPageId === "string" && body.openPageId ? body.openPageId : null;
 
@@ -596,8 +609,8 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       candidates.unshift({ id: page.id, title: page.title, path: pathOf(page.id) });
     }
 
-    if (aiRateLimitExceeded(session.memberId)) {
-      sendJson(response, 429, { ok: false, error: "Too many drafts in the last hour. Try again later." });
+    if (aiRateLimitExceeded(aiRequestTimes, session.memberId, AI_RATE_MAX_REQUESTS)) {
+      sendJson(response, 429, { ok: false, error: "Too many assistant requests in the last hour. Try again later." });
       return;
     }
 
@@ -609,7 +622,8 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         candidates,
         openPageId: outlinedPageId,
         referencePage: openReferencePage,
-        referencePath
+        referencePath,
+        history
       });
     } catch (error) {
       if (error instanceof AiAssistantError) {
@@ -639,7 +653,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // Second pass. The model named a page it was not shown, so it has no idea
     // what is already on it: it cannot patch it, and a "replace" would erase
     // work it never saw. Ask again with that page's blocks in front of it.
-    if (targetPage && target.pageId !== outlinedPageId) {
+    if (payload.blocks.length > 0 && targetPage && target.pageId !== outlinedPageId) {
       const pinnedPath = pathOf(targetPage.id);
       // The page the model was just shown is the obvious thing to copy, so it
       // becomes the read-only reference for the page it actually wants.
@@ -652,7 +666,8 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
           openPageId: targetPage.id,
           pinnedPath,
           referencePage: page,
-          referencePath
+          referencePath,
+          history
         });
         target = resolveDraftTarget(payload, {
           explicitPageId: targetPage.id,
@@ -665,6 +680,19 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         // second pass degrades the result instead of losing it.
         if (!(error instanceof AiAssistantError)) throw error;
       }
+    }
+
+    // A conversational turn: the model answered without proposing content, so
+    // nothing is stored and nothing can be applied. This is the "just talk to
+    // it" path, and it must run before the needs-input check below.
+    if (
+      payload.blocks.length === 0 &&
+      payload.operations.length === 0 &&
+      payload.questions.length === 0 &&
+      payload.reply
+    ) {
+      sendJson(response, 200, { ok: true, needsInput: false, reply: payload.reply });
+      return;
     }
 
     if (payload.questions.length > 0 || (target.mode !== "patch" && payload.blocks.length === 0)) {
@@ -702,7 +730,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       ...findUnverifiedNumbers(
         payload.blocks,
         operations,
-        `${instruction}\n${pagePlainText(page)}\n${pagePlainText(targetPage)}`
+        `${instruction}\n${historyText}\n${pagePlainText(page)}\n${pagePlainText(targetPage)}`
       )
     );
 
@@ -711,6 +739,11 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // noise there rather than a finding.
     if (target.mode === "create" || target.mode === "replace") {
       warnings.push(...findUnusedNumbers(instruction, payload.blocks, operations));
+    }
+
+    if (aiRateLimitExceeded(aiDraftTimes, session.memberId, AI_RATE_MAX_DRAFTS)) {
+      sendJson(response, 429, { ok: false, error: "Too many drafts in the last hour. Try again later." });
+      return;
     }
 
     const row = await createAiDraft(db, {
@@ -744,6 +777,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     sendJson(response, 200, {
       ok: true,
       needsInput: false,
+      reply: payload.reply,
       draft: {
         id: row.id,
         mode: target.mode,
