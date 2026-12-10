@@ -103,16 +103,18 @@ const weeks = ["Week 1: November 3–9", "Week 2: November 10–16", "Week 3: No
 );
 const monthSubpageText = subpageContextText("November 2026", weeks);
 console.log(`\nmonth subpage text: ${monthSubpageText.length} chars`);
-measure(
-  "D monthly summary + the month page",
-  await requestAiDraft({
-    ...base,
-    instruction: "gawa mo monthly summary ng november",
-    referencePage,
-    referencePath: "November 2026",
-    subpageText: monthSubpageText
-  })
-);
+const monthly = await requestAiDraft({
+  ...base,
+  instruction: "gawa mo monthly summary ng november",
+  referencePage,
+  referencePath: "November 2026",
+  subpageText: monthSubpageText
+});
+measure("D monthly summary + the month page", monthly);
+const headings = monthly.blocks.filter((block) => block.type === "heading" && block.level === 2).map((block) => block.text);
+const invented = headings.filter((heading) => /^Week/i.test(heading) && !weeks.some((week) => heading.trim() === week.title));
+console.log(`week headings=${JSON.stringify(headings)}`);
+console.log(`invented week titles=${invented.length === 0 ? "none" : JSON.stringify(invented)}`);
 
 // The raw reply, to tell a model that stopped from a parser that dropped blocks.
 {

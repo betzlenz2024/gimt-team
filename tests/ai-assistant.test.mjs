@@ -2493,3 +2493,11 @@ test("a short note is not continued", async () => {
   await requestAiDraft({ instruction: "add a note", page: null, candidates: [], openPageId: null });
   assert.equal(calls, 1, "no numbered template, so no continuation");
 });
+
+
+test("the monthly checklist asks for the week titles as they are written", async () => {
+  const { buildAiUserPrompt } = await import("../.test-build/src/lib/ai-assistant.js");
+  const monthly = buildAiUserPrompt({ instruction: "gawa mo monthly summary ng november", page: null, candidates: [], openPageId: null });
+  assert.match(monthly, /headed with the week title exactly as the subpage text writes it, dates included/);
+  assert.match(monthly, /at least three/);
+});
