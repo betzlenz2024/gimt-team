@@ -2081,7 +2081,7 @@ test("last week's report is put in front of the model, and is not copied", async
   assert.equal(drafted.json().draft.referencePath, "November 2026 / Week 3: November 15–21");
 
   // Rule 22: the figures of the reference are not the figures of the new report.
-  assert.match(lastSystemPrompt, /Its figures and facts are not yours/);
+  assert.match(lastSystemPrompt, /Their figures, names, dates and links are not yours/);
 });
 
 test("every link in the instruction is required in the report", async () => {
@@ -2090,4 +2090,74 @@ test("every link in the instruction is required in the report", async () => {
   assert.match(rules, /Every link in the instruction must appear in the report as \[text\]\(url\)/);
   assert.match(rules, /Figures belong in section 5 only/);
   assert.match(rules, /otherwise the same wording as the reference report/);
+});
+
+
+test("with no earlier report to copy, the house example carries the depth", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPath: ["December 2026", "December Week 1: December 1–7"],
+    title: "December Week 1: December 1–7"
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december. Handled 40 support ticket conversations." }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.match(lastModelPrompt, /House example — a finished weekly report from this team/);
+  assert.match(lastModelPrompt, /10\. Overall Contribution/, "all ten sections are in the example");
+  assert.match(lastModelPrompt, /\*\*Metric Definitions\*\*/, "the definitions are in the example");
+  assert.match(lastModelPrompt, /celoscan\.io\/address\/0x4C0D1F17E83776Aa696848B870444e54Ec3A2203/);
+  assert.match(
+    lastModelPrompt,
+    /Its figures, names, dates and links belong to another week/,
+    "the example is marked as another week's"
+  );
+});
+
+test("a real earlier report replaces the house example", async () => {
+  reset();
+  const cookie = await sessionCookie("nena", "Nena");
+  const november = await createPage(cookie, "November 2026", []);
+  await createPage(cookie, "Week 3: November 15–21", [
+    { type: "paragraph", text: "Total confirmed G$ claims: 6,710." }
+  ], november);
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPath: ["November 2026", "Week 4: November 24–30"],
+    title: "Week 4: November 24–30"
+  };
+
+  await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 4 of november. Handled 40 support ticket conversations." }
+  });
+
+  assert.match(lastModelPrompt, /Reference report \(read-only/);
+  assert.doesNotMatch(lastModelPrompt, /House example/, "the example is a fallback, not an extra");
+});
+
+test("the house example is the ten-section report, not a summary of it", async () => {
+  const { REPORT_EXAMPLE } = await import("../.test-build/src/lib/report-example.js");
+  const { buildAiSystemPrompt } = await import("../.test-build/src/lib/ai-assistant.js");
+  for (const section of [
+    "1. Moderation & Community Health", "2. User Support & Onboarding",
+    "3. Recurring Issues & Technical Follow-ups", "4. Community & Ecosystem Support",
+    "5. Metrics, Figures & Evidence", "6. Key Outcomes", "7. Next Week Focus Areas",
+    "8. Challenges Encountered", "9. Additional Notes & Recommendations", "10. Overall Contribution"
+  ]) {
+    assert.ok(REPORT_EXAMPLE.includes(section), `${section} is in the example`);
+  }
+  assert.ok(REPORT_EXAMPLE.includes("**Metric Definitions**"));
+  assert.ok(REPORT_EXAMPLE.length > 6000, "long enough to set the depth");
+  assert.match(buildAiSystemPrompt(), /General elaboration is allowed and expected/);
 });
