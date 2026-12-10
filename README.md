@@ -463,6 +463,14 @@ Two budgets per member per hour: 60 requests (every message is a model call) and
 20 stored drafts. They are separate on purpose — a long conversation must not
 use up the right to write a report.
 
+The conversation itself is stored in `public.ai_messages`, so reopening the sheet
+— or opening it on another device — still has the earlier turns, including which
+reports were drafted (`summary`, `draft_id`). Nothing clears it automatically:
+the last 100 messages are replayed to the browser, the last 200 are kept per
+member, and the **Clear** button in the sheet header wipes the member's own
+history after a confirmation. The model is still stateless; it sees only the
+turns the browser sends back, capped at 12.
+
 ### Running the tests
 
 `tests/pages.test.mjs` exercises the real handler against a stub of the Supabase
@@ -480,8 +488,8 @@ npm test        # compiles to .test-build/ and runs node --test
 npm run check   # tsc --noEmit
 ```
 
-Apply the new table with the rest of [`supabase/schema.sql`](supabase/schema.sql)
-(`public.pages`).
+Apply the new tables with the rest of [`supabase/schema.sql`](supabase/schema.sql)
+(`public.pages` and `public.ai_messages`).
 
 ## Cron routes
 

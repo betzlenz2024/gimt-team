@@ -25,8 +25,10 @@ let targetPageId = "";
 let lastFocus = null;
 let turnSeq = 0;
 
-/** Display-only history of this session. Only a pending draft is interactive. */
+/** The conversation, loaded from the server and kept in step as you talk. */
 let turns = [];
+/** The stored history is fetched once, on the first open. */
+let historyLoaded = false;
 
 function currentPage() {
   return state.pages.current;
@@ -167,12 +169,35 @@ function renderTurn(turn) {
     return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-error">${escapeHtml(turn.message)}</p></div>`;
   }
   if (turn.kind === "reply") {
-    return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-bubble pg-ai-bubble-ai">${escapeHtml(turn.text)}</p></div>`;
+    const summary = turn.summary
+      ? `<p class="pg-ai-note">Drafted: ${escapeHtml(turn.summary)}</p>`
+      : "";
+    return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-bubble pg-ai-bubble-ai">${escapeHtml(turn.text)}</p>${summary}</div>`;
   }
   if (turn.kind === "note") {
     return `<div class="pg-ai-turn pg-ai-turn-ai"><p class="pg-ai-note">${turn.message}</p></div>`;
   }
   return `<div class="pg-ai-turn pg-ai-turn-ai">${renderDraftPreview(turn.draft, turn)}</div>`;
+}
+
+/**
+ * Replay the conversation the server kept for this member, so a refresh does not
+ * lose what was said — or which reports were drafted.
+ */
+async function loadStoredHistory() {
+  if (historyLoaded) return;
+  historyLoaded = true;
+  try {
+    const data = await fetchJson(`${AI_API}&action=history`);
+    if (!Array.isArray(data?.messages)) return;
+    turns = data.messages.map((message) => message.role === "user"
+      ? { id: `turn-${++turnSeq}`, kind: "user", text: message.content }
+      : { id: `turn-${++turnSeq}`, kind: "reply", text: message.content, summary: message.summary || "" });
+    renderTranscript();
+  } catch (_error) {
+    // An unreachable history should not stop the sheet from opening.
+    historyLoaded = false;
+  }
 }
 
 function renderTranscript() {
@@ -261,6 +286,7 @@ function openAssistant() {
   renderComposer();
   lastFocus = document.activeElement;
   overlay.hidden = false;
+  loadStoredHistory();
   document.body.classList.add("pg-ai-open");
   fab?.setAttribute("aria-expanded", "true");
   // The back gesture on a phone should close the sheet, not leave the dashboard.
@@ -338,6 +364,19 @@ async function applyDraft(turnId) {
   }
 }
 
+async function clearConversation() {
+  if (!turns.length) return;
+  if (!window.confirm("Clear the whole conversation? The assistant will forget it.")) return;
+  try {
+    await postJson(`${AI_API}&action=clear`, {});
+    turns = [];
+    historyLoaded = true;
+    renderTranscript();
+  } catch (error) {
+    pushTurn({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 function cancelDraft(turnId) {
   const turn = turns.find((item) => item.id === turnId);
   if (!turn) return;
@@ -359,6 +398,7 @@ function wireEvents() {
   });
 
   $("#pg-ai-send")?.addEventListener("click", () => generate());
+  $("#pg-ai-clear")?.addEventListener("click", clearConversation);
   selectEl?.addEventListener("change", () => {
     targetPageId = selectEl.value;
     renderComposer();
