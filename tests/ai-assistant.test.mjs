@@ -68,7 +68,13 @@ function newRow(payload) {
   };
 }
 
-globalThis.fetch = async (input, init = {}) => {
+/**
+ * Tests that fake the network (a failing model, a slow model) replace
+ * globalThis.fetch. Without a way back, every test after them talks to their
+ * stub instead of this harness, and a page create fails with no row. reset()
+ * restores it.
+ */
+const harnessFetch = async (input, init = {}) => {
   const url = new URL(typeof input === "string" ? input : input.url);
   const method = (init.method || "GET").toUpperCase();
 
@@ -157,6 +163,8 @@ globalThis.fetch = async (input, init = {}) => {
   throw new Error(`unexpected ${method} ${url.pathname}`);
 };
 
+globalThis.fetch = harnessFetch;
+
 const { createSessionCookie, SESSION_COOKIE } = await import("../.test-build/src/lib/telegram-auth.js");
 const handler = (await import("../.test-build/api/web/members.js")).default;
 
@@ -200,6 +208,7 @@ async function sessionCookie(memberId, memberName) {
 const AI = "/api/web/members?resource=ai";
 const PAGES = "/api/web/members?resource=pages";
 const reset = () => {
+  globalThis.fetch = harnessFetch;
   store = {};
   idSeq = 0;
   modelCalls = 0;
@@ -3007,4 +3016,41 @@ test("a history longer than the window is still bounded", async () => {
 
   assert.equal(kept.length, AI_MAX_HISTORY_MESSAGES, "the oldest turns are dropped, not the prompt blown");
   assert.equal(kept[kept.length - 1].content, "turn 39", "the newest turn survives");
+});
+
+
+test("sections numbered as h2 still count, so five sections are continued", async () => {
+  reset();
+  const cookie = await sessionCookie("hist2", "H2 Sections");
+  const parentId = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
+    { id: "dec-week1", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] }
+  ]);
+  const body = (n) => ({ type: "paragraph", text: `Section ${n} describes the moderation work done during the week, the support tickets handled, the members helped, and the issues reported to the technical team for follow up and resolution.` });
+  const section = (n, level = 2) => ({ type: "heading", level, text: `${n}. Section ${n}` });
+  const opening = [
+    { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+    { type: "heading", level: 2, text: "December Week 1 (December 1–7, 2026)" }
+  ];
+
+  modelReplies = [
+    { ...REPORT_REPLY, mode: "create", targetPageId: parentId, targetToggleId: "dec-week1", title: null,
+      blocks: [...opening, ...[1, 2, 3, 4, 5].flatMap((n) => [section(n), body(n)])] },
+    { ...REPORT_REPLY, mode: "create", targetPageId: parentId, targetToggleId: "dec-week1", title: null,
+      blocks: [6, 7, 8, 9, 10].flatMap((n) => [section(n), body(n)]) }
+  ];
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december", openPageId: parentId }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(modelCalls, 2, "the five-section reply is asked to finish");
+  const headings = drafted.json().draft.blocks.filter((block) => block.type === "heading" && /^\d+\./.test(block.text));
+  assert.deepEqual(
+    headings.map((block) => Number(block.text.split(".")[0])),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    "all ten sections are in the draft"
+  );
 });
