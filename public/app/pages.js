@@ -240,12 +240,13 @@ export function loadPages() {
   return pagesLoadInFlight;
 }
 
-export async function openPage(id) {
+export async function openPage(id, options = {}) {
   // Save any pending edits on the current page before switching, otherwise the
   // debounced save would fire against the newly opened page and drop them.
   await flushPendingSave();
   const data = await fetchJson(`${PAGES_API}&action=get&id=${encodeURIComponent(id)}`);
   const page = data.page;
+  syncEditorPageHistory(page.id, options.history || "push");
   pagesState().currentId = page.id;
   pagesState().current = page;
   pagesState().working = clone(page.content || []);
@@ -253,6 +254,40 @@ export async function openPage(id) {
   if (pagesState().working.length === 0) pagesState().working = [newBlock("paragraph")];
   renderSidebar();
   renderEditor();
+}
+
+/** A private editor route uses the database page id, not a public share token. */
+export function getEditorPageIdFromPath(pathname = globalThis.location?.pathname || "") {
+  const match = /^\/pages\/([^/]+)\/?$/.exec(pathname);
+  if (!match) return null;
+  try {
+    const id = decodeURIComponent(match[1]);
+    return id && !id.includes("/") ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function syncEditorPageHistory(id, mode) {
+  if (mode === "none") return;
+  const history = globalThis.window?.history;
+  if (!history) return;
+  const url = new URL(globalThis.window.location.href);
+  url.pathname = `/pages/${encodeURIComponent(id)}`;
+  url.search = "";
+  url.hash = "";
+  if (`${globalThis.window.location.pathname}${globalThis.window.location.search}` === url.pathname) return;
+  const nextState = { pgEditorPage: id };
+  if (mode === "replace") history.replaceState(nextState, "", url);
+  else history.pushState(nextState, "", url);
+}
+
+/** Restore the editor page reached through a direct route or browser history. */
+export function handleEditorPagePopState() {
+  const id = getEditorPageIdFromPath();
+  if (!id) return false;
+  openPage(id, { history: "none" }).catch(showError);
+  return true;
 }
 
 /**

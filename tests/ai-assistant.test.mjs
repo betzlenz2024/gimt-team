@@ -903,6 +903,53 @@ test("the page you are looking at is offered as a read-only shape for the page y
   assert.equal(draft.referencePath, "Week 4", "the preview says where the shape came from");
 });
 
+test("a weekly report is appended inside the matching toggle on the open parent page", async () => {
+  reset();
+  const cookie = await sessionCookie("hist2", "Hist Two");
+  const parentId = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
+    { id: "week1-toggle", type: "toggle", level: 2, text: "Week 1", children: [] },
+    { id: "week2-toggle", type: "toggle", level: 2, text: "Week 2", children: [] }
+  ]);
+  const reportBlocks = [
+    { type: "heading", level: 1, text: "Hist Two – Weekly Moderation Contribution Report" },
+    { type: "heading", level: 2, text: "December Week 1" },
+    { type: "paragraph", text: "Handled 40 support ticket conversations." }
+  ];
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPageId: parentId,
+    targetToggleId: "week1-toggle",
+    targetPath: ["December 2026 Community Moderation Monthly Report", "Week 1"],
+    title: null,
+    blocks: reportBlocks
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Do my report for Week 1 of December. Handled 40 support tickets.", openPageId: parentId }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  const draft = drafted.json().draft;
+  assert.equal(draft.pageId, parentId);
+  assert.equal(draft.mode, "patch");
+  assert.equal(draft.targetToggleTitle, "Week 1");
+  assert.equal(draft.operations[0].op, "append_children");
+  assert.match(lastModelPrompt, /Existing toggle headings on the open page/);
+  assert.match(lastModelPrompt, /\[id=week1-toggle\] Week 1/);
+  assert.match(lastModelPrompt, /\[id=week2-toggle\] Week 2/);
+  assert.equal(store.pages.length, 1, "no separate page was created");
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
+  assert.equal(applied.statusCode, 200);
+  const written = store.pages.find((page) => page.id === parentId);
+  assert.equal(written.content[0].text, "Week 1");
+  assert.deepEqual(written.content[0].children.map((block) => block.text), reportBlocks.map((block) => block.text));
+  assert.deepEqual(written.content[1].children ?? [], [], "Week 2 is unchanged");
+});
+
 test("no reference is added when the page you are looking at is the one being written", async () => {
   reset();
   const cookie = await sessionCookie("nena", "Nena");

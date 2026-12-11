@@ -99,6 +99,11 @@ function renderOperations(operations) {
         return `<li class="pg-ai-op"><span class="pg-ai-op-tag pg-ai-op-delete">remove</span>
           <span class="pg-ai-op-before">${escapeHtml(operation.before || "(empty)")}</span></li>`;
       }
+      if (operation.op === "append_children") {
+        return `<li class="pg-ai-op"><span class="pg-ai-op-tag pg-ai-op-insert">add inside toggle</span>
+          <span class="pg-ai-op-anchor">${escapeHtml(operation.before || "toggle")}</span>
+          <div class="pg-ai-blocks">${renderBlocks(operation.blocks || [])}</div></li>`;
+      }
       return `<li class="pg-ai-op"><span class="pg-ai-op-tag pg-ai-op-insert">insert after</span>
         <span class="pg-ai-op-anchor">${escapeHtml(operation.before || "(top of page)")}</span>
         <div class="pg-ai-blocks">${renderBlocks(operation.blocks || [])}</div></li>`;
@@ -137,8 +142,10 @@ function renderDraftPreview(value, turn) {
   const pathTitles = Array.isArray(value.pathTitles) ? value.pathTitles.filter(Boolean) : [];
   const where = value.mode === "create"
     ? `Create ${pathTitles.length > 0 ? `“${pathTitles.map((title) => escapeHtml(title)).join("” → “")}”` : "a new page"}${value.parentPath ? ` under “${escapeHtml(value.parentPath)}”` : ""}`
-    : value.mode === "patch"
-      ? `Edit ${value.operations.length} line${value.operations.length === 1 ? "" : "s"} in “${escapeHtml(value.pagePath || value.pageTitle || "")}”`
+    : value.mode === "patch" && value.targetToggleTitle
+      ? `Add report inside “${escapeHtml(value.targetToggleTitle)}” on “${escapeHtml(value.pagePath || value.pageTitle || "") }”`
+      : value.mode === "patch"
+        ? `Edit ${value.operations.length} line${value.operations.length === 1 ? "" : "s"} in “${escapeHtml(value.pagePath || value.pageTitle || "") }”`
       : value.mode === "append"
         ? `Append ${value.blocks.length} block${value.blocks.length === 1 ? "" : "s"} to “${escapeHtml(value.pagePath || value.pageTitle || "")}”`
         : `Replace the content of “${escapeHtml(value.pagePath || value.pageTitle || "")}”`;

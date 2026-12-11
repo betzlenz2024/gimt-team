@@ -19,6 +19,8 @@ export type AiDraftPayload = {
   mode: AiDraftMode;
   targetPageId: string | null;
   newPageParentId: string | null;
+  /** Existing toggle block on the selected page; report blocks are appended inside it. */
+  targetToggleId: string | null;
   /** Page titles from the top down, e.g. ["December 2026", "Week 1: December 1–7"]. */
   targetPath: string[];
   title: string | null;
@@ -152,7 +154,7 @@ export function buildAiSystemPrompt(): string {
     "Return ONLY a JSON object. No markdown, no code fences, no commentary.",
     "",
     "Schema:",
-    '{"reply":string,"mode":"create|replace|append|patch","targetPageId":string|null,"newPageParentId":string|null,',
+    '{"reply":string,"mode":"create|replace|append|patch","targetPageId":string|null,"newPageParentId":string|null,"targetToggleId":string|null,',
     ' "targetPath":["<month page title>","<week page title>"],"title":string|null,',
     ' "blocks":[],"operations":[],"summary":string,"questions":[]}',
     "",
@@ -167,7 +169,8 @@ export function buildAiSystemPrompt(): string {
     '{"op":"insert_after","id":"<block id>","blocks":[...]}',
     "",
     "Choosing a page:",
-    "- If the instruction names a month and a week (\"week 4 of november\", \"week 1 ng december\"), set targetPath to the titles from the top down, copying the exact titles from the tree when they exist.",
+    "- If the currently open page contains a toggle heading that matches the requested week/section, target that existing page and set targetToggleId to the exact [id=...] shown for that TOGGLE. Leave targetPath empty and do not create a page. A toggle heading is not a subpage.",
+    "- If the requested month/week is represented by an actual page in the team tree (not a toggle on the open page), set targetPath to the exact page titles from the top down.",
     "- If the instruction names one of the listed pages, set targetPageId to that id.",
     "- If the instruction asks for a new page, use mode \"create\" and set newPageParentId when it names a parent page.",
     "- Otherwise leave targetPageId null; the page that is open is used.",
@@ -213,12 +216,13 @@ export function buildAiSystemPrompt(): string {
     '   Sections 1 to 4 are prose about the work done: what was handled, for whom, what is still pending. Figures belong in section 5 only — never put the metrics table, or the same numbers as a list, in sections 1 to 4.',
     '17. The period line comes from the page you are writing into: a page titled "Week 1: December 1–7" is written as "December Week 1 (December 1–7, 2026)". Never carry over the month, week or dates of an older report, and never write a period that contradicts the page.',
     '18. When the moderator says to put the report you just wrote into a named page ("ilagay mo ito sa week 1 ng december"), target that page and send the whole report again in "blocks" — do not summarise it and do not send only a part. Use "replace" when that page already has content and "create" when it does not. The figures stay exactly as they were.',
-    '19. "targetPath" is how a month and a week are addressed: ["November 2026", "Week 4: November 24–30"]. Use the exact titles from the tree when they exist. When they do not, use "<Month> <Year>" for the month and "Week <N>: <Month> <first day>–<last day>" for the week, with the real dates. At most three titles.',
+    '19. "targetPath" addresses pages only, never toggle headings. It is for month/week subpages such as ["November 2026", "Week 4: November 24–30"]. Use exact existing page titles from the tree; when an appropriate existing toggle is on the open page, use targetToggleId instead. At most three titles.',
     '20. If the instruction asks for a report but names no month and no week, and no page is open, do not guess and do not pick a page: put "Which month and week should this report go to?" in "questions" and return empty "blocks". When the moderator answers, write the report and set "targetPath" from the answer.',
     '21. Every link in the instruction must appear in the report as [text](url), in the section it belongs to: a support, dashboard or report link under section 1, a vault, contract or explorer link under section 4. Never drop a link, never shorten a url and never invent one.',
     '22. A reference report or the house example is the shape to match: the same sections, the same depth (a section that fills three sentences there does not drop to one here) and the same definitions for the same metrics. Their figures, names, dates and links are not yours — only what the instruction states goes into the new report.',
     '23. When the instruction asks for a report or a page and is thin, general elaboration is allowed and expected: what a moderator does with a support ticket, what a vault or a ledger is for, what is still pending, why a figure matters. Write it in general terms. Never add a number, a name, a date, a link or an outcome the instruction does not state. This rule never turns a greeting into a report: a "good evening" or a "thanks" is answered in "reply" and nothing is written.',
     '24. For a weekly report, use the previous report’s section 7 (when supplied) as continuity context. Relate this week’s notes to those priorities only where the notes support it; do not claim a planned task was completed without evidence. If its status is not stated, label it as still pending, ongoing, or not confirmed rather than completed.',
+    '25. When a report belongs inside an existing toggle heading on the currently open page, return that toggle block id in targetToggleId, leave targetPath empty, and return the report blocks separately. The server appends them as children of that toggle without replacing the page. Choose among the toggle headings actually shown in the page outline; never invent an id. Prefer this over creating a child page when the user refers to a visible toggle.',
   ].join("\n");
 }
 
@@ -669,6 +673,21 @@ export function pageBlockOutline(page: Page | null): string {
   return lines.join("\n");
 }
 
+/** Toggle choices are derived from the open page, never from a hardcoded week list. */
+function collectToggleTargets(blocks: PageBlock[]): Array<{ id: string; text: string; path: string }> {
+  const found: Array<{ id: string; text: string; path: string }> = [];
+  const walk = (items: PageBlock[], ancestors: string[]) => {
+    for (const block of items ?? []) {
+      const text = block.text?.trim() ?? "";
+      const path = [...ancestors, text].filter(Boolean).join(" / ");
+      if (block.type === "toggle") found.push({ id: block.id, text, path });
+      if (block.children?.length) walk(block.children, block.type === "toggle" ? [...ancestors, text] : ancestors);
+    }
+  };
+  walk(blocks, []);
+  return found;
+}
+
 export function buildAiUserPrompt(input: {
   instruction: string;
   page: Page | null;
@@ -703,6 +722,14 @@ export function buildAiUserPrompt(input: {
   const referenceOutline = input.referencePage ? pageBlockOutline(input.referencePage) : "";
   const reference = referenceOutline
     ? `Reference report (read-only — match its depth and section detail, never its figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
+    : "";
+
+  const toggleTargets = input.page ? collectToggleTargets(input.page.content) : [];
+  const toggleTargetText = toggleTargets.length
+    ? [
+        "Existing toggle headings on the open page (use the exact id for targetToggleId; these are block headings, not subpages):",
+        ...toggleTargets.map(({ id, text, path }) => `- [id=${id}] ${path}${text !== path ? ` — ${text}` : ""}`)
+      ].join("\n")
     : "";
 
   const priorWeekFocus = input.priorWeekFocus?.trim()
@@ -757,6 +784,7 @@ export function buildAiUserPrompt(input: {
         ].join("\n")
       : [
           "Before you answer, check the draft:",
+          ...(toggleTargets.length ? ["- if the requested destination matches an existing toggle heading on the open page, target its exact id and do not create a page"] : []),
           "- ten numbered level-3 sections, 1 to 10, in the order the rules list them — count them",
           "- section 5 holds the metrics table, then a Metric Definitions list, one line per metric, no numbers",
           "- section 7 is a numbered list of next-week focus",
@@ -783,6 +811,7 @@ export function buildAiUserPrompt(input: {
     "",
     heading,
     outline || "(empty page)",
+    toggleTargetText,
     "",
     subpages,
     "",
@@ -851,8 +880,12 @@ function parseOperations(input: unknown): BlockOperation[] {
       operations.push(level ? { op: "update", id, text, level } : { op: "update", id, text });
       continue;
     }
-    if (candidate.op === "insert_after") {
-      operations.push({ op: "insert_after", id, blocks: sanitizeBlocks(normaliseModelBlocks(candidate.blocks)) });
+    if (candidate.op === "insert_after" || candidate.op === "append_children") {
+      operations.push({
+        op: candidate.op,
+        id,
+        blocks: sanitizeBlocks(normaliseModelBlocks(candidate.blocks))
+      });
     }
   }
   return operations;
@@ -901,6 +934,7 @@ export function parseAiDraftPayload(raw: string): AiDraftPayload {
     mode,
     targetPageId: asString(candidate.targetPageId, 64) || null,
     newPageParentId: asString(candidate.newPageParentId, 64) || null,
+    targetToggleId: asString(candidate.targetToggleId, 64) || null,
     targetPath: Array.isArray(candidate.targetPath)
       ? candidate.targetPath
         .map((value) => asString(value, MAX_TARGET_PATH_TITLE))
@@ -940,10 +974,23 @@ export function resolveDraftPath(
   }
 ): DraftTarget & { createTitles: string[] } {
   const fallback = resolveDraftTarget(payload, options);
-  // A pick in the panel is final, and a path is only meaningful for a new page.
-  if (options.explicitPageId || payload.targetPath.length === 0) {
+  // A pick in the panel is final.
+  if (options.explicitPageId) {
     return { ...fallback, createTitles: [] };
   }
+
+  // A toggle always lives inside an existing page; it can never be a new-page path.
+  if (payload.targetToggleId) {
+    const pageId = payload.targetPageId && options.allowedPageIds.has(payload.targetPageId)
+      ? payload.targetPageId
+      : options.openPageId && options.allowedPageIds.has(options.openPageId)
+        ? options.openPageId
+        : null;
+    if (pageId) return { pageId, parentId: null, mode: "patch", createTitles: [] };
+  }
+
+  // A path is meaningful only for a new page when no toggle target was selected.
+  if (payload.targetPath.length === 0) return { ...fallback, createTitles: [] };
 
   const normalise = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
   const titles = payload.targetPath.map(normalise);

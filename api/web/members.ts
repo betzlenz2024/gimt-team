@@ -867,6 +867,23 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       }
     }
 
+    // A toggle id is valid only when it names a real toggle on the resolved
+    // destination page. Refuse an unknown/stale id rather than creating a page
+    // or writing the report at page level by accident.
+    let targetToggle: PageBlock | null = null;
+    if (payload.targetToggleId) {
+      targetToggle = targetPage ? findBlockById(targetPage.content, payload.targetToggleId) : null;
+      if (!targetToggle || targetToggle.type !== "toggle") {
+        sendJson(response, 200, {
+          ok: true,
+          needsInput: true,
+          questions: ["I couldn't match that toggle to the selected page. Please open the parent page and name the visible toggle heading."]
+        });
+        return;
+      }
+      target = { ...target, mode: "patch" };
+    }
+
     // Two drafts that look right and are not. A page that holds subpages is a
     // container: replacing it would delete the tree under it. And a report for
     // November does not belong on a December page. Both are answered with a
@@ -925,7 +942,9 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         "The assistant wanted to write a new page, but the page you picked is used instead: applying this replaces its content."
       );
     }
-    let operations = target.mode === "patch" ? payload.operations : [];
+    let operations: BlockOperation[] = targetToggle
+      ? [{ op: "append_children", id: targetToggle.id, blocks: payload.blocks }]
+      : target.mode === "patch" ? payload.operations : [];
 
     if (target.mode === "patch") {
       const unknown = findUnknownBlockIds(operations, targetPage?.content ?? []);
@@ -1003,7 +1022,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       // blocks land; for an update or delete it is the line being replaced.
       before: findBlockById(content, operation.id)?.text ?? "",
       after: operation.op === "update" ? operation.text : "",
-      blocks: operation.op === "insert_after" ? operation.blocks : []
+      blocks: operation.op === "insert_after" || operation.op === "append_children" ? operation.blocks : []
     }));
 
     // Only a written report is logged, and what is logged is the report itself:
@@ -1014,7 +1033,9 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
           ? `${operation.before} → ${operation.after}`
           : operation.op === "delete"
             ? `Remove: ${operation.before}`
-            : `Insert after ${operation.before || "the top"}:\n${blocksPlainText(operation.blocks)}`)
+            : operation.op === "append_children"
+              ? `Add inside toggle "${operation.before}":\n${blocksPlainText(operation.blocks)}`
+              : `Insert after ${operation.before || "the top"}:\n${blocksPlainText(operation.blocks)}`)
         .join("\n")
       : blocksPlainText(payload.blocks, AI_REPORT_TEXT_LIMIT);
 
@@ -1049,6 +1070,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         pageId: target.pageId,
         pageTitle: targetPage ? targetPage.title : null,
         pagePath: target.pageId ? pathOf(target.pageId) : null,
+        targetToggleTitle: targetToggle?.text ?? null,
         referencePath,
         parentId: target.parentId,
         parentPath: target.parentId ? pathOf(target.parentId) : null,
@@ -1233,6 +1255,8 @@ function sanitizeOperations(input: unknown): BlockOperation[] {
       operations.push({ op: "update", id, text: candidate.text });
     } else if (candidate.op === "insert_after") {
       operations.push({ op: "insert_after", id, blocks: sanitizeBlocks(candidate.blocks) });
+    } else if (candidate.op === "append_children") {
+      operations.push({ op: "append_children", id, blocks: sanitizeBlocks(candidate.blocks) });
     }
   }
   return operations;
