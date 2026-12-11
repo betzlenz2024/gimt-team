@@ -641,6 +641,23 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       buildBreadcrumb(summaries, id)
         .map((crumb) => crumb.title || "Untitled")
         .join(" / ");
+    /**
+     * The month a page belongs to: its own title, or the nearest ancestor that
+     * carries one. "Week 1" says nothing about which month it is; the month
+     * page above it does. Without the walk, a December request written into
+     * November's "Week 1" looked like a page with no month at all.
+     */
+    const monthOf = (id: string): string | null => {
+      let cursor: string | null = id;
+      for (let depth = 0; cursor && depth < 6; depth += 1) {
+        const row = summaries.find((candidate) => candidate.id === cursor);
+        if (!row) return null;
+        const month = monthNameOfTitle(row.title || "");
+        if (month) return month;
+        cursor = row.parent_id ?? null;
+      }
+      return null;
+    };
 
     if (explicitPageId && !allowedPageIds.has(explicitPageId)) {
       sendJson(response, 403, { ok: false, error: "Only the member who created this page can edit it." });
@@ -936,7 +953,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // question instead of a draft, so the moderator decides.
     let replaceDropsSubpages = 0;
     if (targetPage && payload.blocks.length > 0) {
-      const targetMonth = monthNameOfTitle(targetPage.title || "");
+      const targetMonth = monthOf(targetPage.id);
       const children = summaries.filter((row) => row.parent_id === targetPage.id).length;
       if (period.monthName && targetMonth && targetMonth !== period.monthName) {
         sendJson(response, 200, {

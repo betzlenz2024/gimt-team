@@ -3054,3 +3054,66 @@ test("sections numbered as h2 still count, so five sections are continued", asyn
     "all ten sections are in the draft"
   );
 });
+
+
+
+/** Ten numbered sections, so a draft is complete and no continuation is asked for. */
+function tenSectionReply(overrides = {}) {
+  const blocks = [
+    { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+    { type: "heading", level: 2, text: "December Week 1 (December 1–7, 2026)" }
+  ];
+  for (let n = 1; n <= 10; n += 1) {
+    blocks.push({ type: "heading", level: 3, text: `${n}. Section ${n}` });
+    blocks.push({ type: "paragraph", text: `Section ${n} describes the moderation work done during the week, the support tickets handled, the members helped, and the issues reported to the technical team for follow up and resolution.` });
+  }
+  return { ...REPORT_REPLY, title: null, blocks, ...overrides };
+}
+
+test("a December request is not written into November's Week 1 page", async () => {
+  reset();
+  const cookie = await sessionCookie("nena", "Nena");
+  const november = await createPage(cookie, "November 2026 Community Moderation Monthly Report", []);
+  const week1 = await createPage(cookie, "Week 1", [], november);
+  // "Add report inside Week 1": a create whose parent is the November child page.
+  nextModelReply = tenSectionReply({
+    mode: "create",
+    targetPageId: null,
+    targetPath: ["November 2026 Community Moderation Monthly Report", "Week 1"]
+  });
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december", openPageId: november }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(drafted.json().needsInput, true, "it asks instead of drafting into November");
+  assert.equal(drafted.json().draft, undefined, "no draft is offered for the wrong month");
+  assert.match(drafted.json().questions[0], /december/i, "the question says which month was asked for");
+});
+
+test("the month of a week page is the month page above it", async () => {
+  reset();
+  const cookie = await sessionCookie("omar", "Omar");
+  const december = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
+    { id: "dec-week1-toggle", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] }
+  ]);
+  const week1 = await createPage(cookie, "Week 1", [], december);
+  nextModelReply = tenSectionReply({
+    mode: "create",
+    targetPageId: null,
+    targetPath: ["December 2026 Community Moderation Monthly Report", "Week 1"]
+  });
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Please do my report week 1 of december", openPageId: week1 }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(drafted.json().needsInput ?? false, false, "no wrong-month question for the right month");
+  assert.ok(drafted.json().draft, "the draft is offered");
+});
