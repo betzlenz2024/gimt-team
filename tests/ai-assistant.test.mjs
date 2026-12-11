@@ -2977,3 +2977,34 @@ test("a heading that swallowed its body gives the body back", async () => {
   const sixHeadings = payload.blocks.filter((block) => block.type === "heading" && block.text === "6. Key Outcomes");
   assert.equal(sixHeadings.length, 1, "section 6 appears once");
 });
+
+
+test("eight weeks of reports stay in the conversation", async () => {
+  const { normaliseHistory } = await import("../.test-build/src/lib/ai-assistant.js");
+  const shape = "The report I wrote, as applied:\nTitle: Week\nSections: 1. Moderation / 2. Support";
+  const turns = [];
+  for (let week = 1; week <= 8; week += 1) {
+    turns.push({ role: "user", content: `gawa mo report week ${week}` });
+    turns.push({ role: "assistant", content: week === 8 ? "R".repeat(9000) : shape });
+  }
+
+  const kept = normaliseHistory(turns);
+
+  assert.equal(kept.length, 16, "every turn is kept");
+  assert.equal(kept[0].content, "gawa mo report week 1", "week 1 is still there");
+  const total = kept.reduce((sum, message) => sum + message.content.length, 0);
+  assert.ok(total < 20000, `the whole conversation is ${total} characters, not 96,000`);
+});
+
+test("a history longer than the window is still bounded", async () => {
+  const { normaliseHistory, AI_MAX_HISTORY_MESSAGES } = await import("../.test-build/src/lib/ai-assistant.js");
+  const turns = [];
+  for (let index = 0; index < 40; index += 1) {
+    turns.push({ role: index % 2 === 0 ? "user" : "assistant", content: `turn ${index}` });
+  }
+
+  const kept = normaliseHistory(turns);
+
+  assert.equal(kept.length, AI_MAX_HISTORY_MESSAGES, "the oldest turns are dropped, not the prompt blown");
+  assert.equal(kept[kept.length - 1].content, "turn 39", "the newest turn survives");
+});

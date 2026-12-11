@@ -45,7 +45,9 @@ export class AiAssistantError extends Error {}
 /** Drafts are single-use and short-lived: a stale preview must not be applied. */
 export const AI_DRAFT_TTL_SECONDS = 3600;
 export const AI_MAX_INSTRUCTION_LENGTH = 12000;
-export const AI_MAX_HISTORY_MESSAGES = 12;
+// Twenty turns, because an old draft now arrives as its shape (a title, its
+// headings and its table) rather than as sixty thousand characters of prose.
+export const AI_MAX_HISTORY_MESSAGES = 20;
 export const AI_MAX_HISTORY_CHARS = 60000;
 /** Total across all replayed turns, so twelve long reports cannot fill the prompt. */
 export const AI_MAX_HISTORY_TOTAL_CHARS = 90000;
