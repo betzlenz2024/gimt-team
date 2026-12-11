@@ -1537,6 +1537,18 @@ async function requestOnce(input: AiDraftInput, extra: string): Promise<AiDraftP
   return parseAiDraftPayload(content);
 }
 
+/** "Week 1", "Week 12": the label a weekly report carries. */
+const WEEK_LABEL = /\bweek\s*\d{1,2}\b/i;
+
+/** Every heading text in a block tree, for looking at what the draft says. */
+function headingText(blocks: PageBlock[], into: string[] = []): string[] {
+  for (const block of blocks) {
+    if (block.type === "heading" && block.text) into.push(block.text);
+    if (block.children?.length) headingText(block.children, into);
+  }
+  return into;
+}
+
 /**
  * A small model stops in the middle of the ten-section template: the raw reply
  * ended at the heading "6. Key Outcomes" with finish_reason "stop". So a report
@@ -1548,7 +1560,15 @@ export async function requestAiDraft(input: AiDraftInput): Promise<AiDraftPayloa
   const payload = await requestOnce(input, "");
   if (input.conversationOnly || payload.blocks.length === 0 || payload.questions.length > 0) return payload;
   if (wantsMonthlySummary(input.instruction)) return payload;
-  const weeklyRequest = parseReportPeriod(input.instruction).weekNumber !== null || /\bweekly\b/i.test(input.instruction);
+  // The instruction is not the only evidence: "dit mo ilagay sa weeek 1 ng month
+  // of december" has a typo, so parseReportPeriod found no week, the completion
+  // rule never ran, and a five-section reply was offered as the whole report.
+  // The draft itself says "December Week 1", and that is enough.
+  const weeklyRequest =
+    parseReportPeriod(input.instruction).weekNumber !== null
+    || /\bweekly\b/i.test(input.instruction)
+    || payload.targetPath.some((title) => WEEK_LABEL.test(title))
+    || headingText(payload.blocks).some((text) => WEEK_LABEL.test(text));
   if (!weeklyRequest) return payload;
 
   for (let round = 0; round < 2; round += 1) {

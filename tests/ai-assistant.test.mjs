@@ -166,7 +166,8 @@ const harnessFetch = async (input, init = {}) => {
 globalThis.fetch = harnessFetch;
 
 const { createSessionCookie, SESSION_COOKIE } = await import("../.test-build/src/lib/telegram-auth.js");
-const handler = (await import("../.test-build/api/web/members.js")).default;
+const membersModule = await import("../.test-build/api/web/members.js");
+const handler = membersModule.default;
 
 function makeResponse() {
   const headers = {};
@@ -209,6 +210,7 @@ const AI = "/api/web/members?resource=ai";
 const PAGES = "/api/web/members?resource=pages";
 const reset = () => {
   globalThis.fetch = harnessFetch;
+  membersModule.resetAiRateLimits();
   store = {};
   idSeq = 0;
   modelCalls = 0;
@@ -3116,4 +3118,43 @@ test("the month of a week page is the month page above it", async () => {
   assert.equal(drafted.statusCode, 200);
   assert.equal(drafted.json().needsInput ?? false, false, "no wrong-month question for the right month");
   assert.ok(drafted.json().draft, "the draft is offered");
+});
+
+
+test("a report for 'weeek 1' is still completed to ten sections", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const parentId = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
+    { id: "dec-w1", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] }
+  ]);
+  const body = (n) => ({ type: "paragraph", text: `Section ${n} describes the moderation work done during the week, the support tickets handled, the members helped, and the issues reported to the technical team for follow up and resolution.` });
+  const section = (n) => ({ type: "heading", level: 3, text: `${n}. Section ${n}` });
+  const path = ["December 2026 Community Moderation Monthly Report", "Week 1"];
+  const opening = [
+    { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+    { type: "heading", level: 2, text: "December Week 1 (December 1–7, 2026)" }
+  ];
+
+  modelReplies = [
+    { ...REPORT_REPLY, mode: "create", targetPageId: null, targetPath: path, title: null,
+      blocks: [...opening, ...[1, 2, 3, 4, 5].flatMap((n) => [section(n), body(n)])] },
+    { ...REPORT_REPLY, mode: "create", targetPageId: null, targetPath: path, title: null,
+      blocks: [6, 7, 8, 9, 10].flatMap((n) => [section(n), body(n)]) }
+  ];
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction: "so kapag magpagawa ako ng report huwag ka gumawa ng separated page okay? dit mo ilagay sa weeek 1 ng month of december kung nasang parent page ako ngayon okay?",
+      openPageId: parentId
+    }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(modelCalls, 2, "the typo in the instruction does not skip the completion pass");
+  const numbers = drafted.json().draft.blocks
+    .filter((block) => block.type === "heading" && /^\d+\./.test(block.text))
+    .map((block) => Number(block.text.split(".")[0]));
+  assert.deepEqual(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "the draft has all ten sections");
 });
