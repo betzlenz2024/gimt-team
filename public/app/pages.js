@@ -8,6 +8,7 @@ import { state } from "./state.js";
 import { PROTECTED_ATTR, initContentProtection } from "./content-protection.js";
 import { renderInlineMarkdown, renderMarkdown } from "./markdown.js";
 import { $, $all, copyTextToButton, debounce, escapeHtml, fetchJson, postJson, safeImageUrl } from "./utils.js";
+import { normalizeReportPageTitle, parseReportWeekTitles } from "./report-structure.js";
 
 const PAGES_API = "/api/web/members?resource=pages";
 
@@ -61,6 +62,8 @@ function renderSignedOut() {
   }
   const newPage = $("#pages-new-root");
   if (newPage) newPage.classList.add("hidden");
+  const monthStructure = $("#pages-create-month-structure");
+  if (monthStructure) monthStructure.classList.add("hidden");
   renderEditor();
 }
 
@@ -68,6 +71,8 @@ function clearSignedOut() {
   signedOut = false;
   const newPage = $("#pages-new-root");
   if (newPage) newPage.classList.remove("hidden");
+  const monthStructure = $("#pages-create-month-structure");
+  if (monthStructure) monthStructure.classList.remove("hidden");
 }
 
 function newBlock(type, extra = {}) {
@@ -334,6 +339,126 @@ async function createPage(parentId) {
   await loadPages();
   await openPage(data.page.id);
   return data.page;
+}
+
+function reportParentLabel(page) {
+  const byId = new Map(pagesState().pages.map((entry) => [entry.id, entry]));
+  const labels = [page.title || "Untitled"];
+  let cursor = page.parent_id ? byId.get(page.parent_id) : null;
+  const seen = new Set([page.id]);
+  while (cursor && !seen.has(cursor.id)) {
+    seen.add(cursor.id);
+    labels.unshift(cursor.title || "Untitled");
+    cursor = cursor.parent_id ? byId.get(cursor.parent_id) : null;
+  }
+  return labels.join(" / ");
+}
+
+function refreshReportParentOptions() {
+  const select = $("#pages-report-parent");
+  if (!select) return;
+  const previous = select.value;
+  const pages = [...pagesState().pages].sort((a, b) => reportParentLabel(a).localeCompare(reportParentLabel(b)));
+  select.innerHTML = '<option value="">No parent (top level)</option>' + pages
+    .map((page) => `<option value="${escapeHtml(page.id)}">${escapeHtml(reportParentLabel(page))}</option>`)
+    .join("");
+  if (pages.some((page) => page.id === previous)) select.value = previous;
+}
+
+function openReportStructureDialog() {
+  const dialog = $("#pages-report-structure-dialog");
+  if (!dialog || signedOut) return;
+  refreshReportParentOptions();
+  const status = $("#pages-report-structure-status");
+  if (status) status.textContent = "";
+  dialog.showModal();
+  $("#pages-report-month-title")?.focus();
+}
+
+async function createReportStructure(event) {
+  event.preventDefault();
+  const monthTitle = $("#pages-report-month-title")?.value.trim() || "";
+  const parentId = $("#pages-report-parent")?.value || null;
+  const status = $("#pages-report-structure-status");
+  const submit = $("#pages-report-structure-submit");
+  const dialog = $("#pages-report-structure-dialog");
+  const setStatus = (message) => { if (status) status.textContent = message; };
+
+  if (!monthTitle || monthTitle.length > 120) {
+    setStatus("Enter a Month page title of 1–120 characters.");
+    return;
+  }
+  let weekTitles;
+  try {
+    weekTitles = parseReportWeekTitles($("#pages-report-week-titles")?.value || "");
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : String(error));
+    return;
+  }
+
+  submit.disabled = true;
+  setStatus("Preparing the report pages…");
+  let monthPage = null;
+  let addedWeeks = 0;
+  let alreadyPresent = 0;
+  try {
+    const normalizedMonth = normalizeReportPageTitle(monthTitle);
+    monthPage = pagesState().pages.find((page) =>
+      (page.parent_id || null) === parentId && normalizeReportPageTitle(page.title) === normalizedMonth
+    ) || null;
+
+    if (monthPage && !canEdit(monthPage)) {
+      setStatus("A Month page with this title already exists under that parent and belongs to another member. No pages were changed.");
+      return;
+    }
+    if (!monthPage) {
+      const data = await postJson(`${PAGES_API}&action=create`, {
+        parentId,
+        title: monthTitle,
+        content: []
+      });
+      monthPage = data.page;
+      pagesState().pages.push(monthPage);
+      markPagesChanged();
+    }
+
+    for (const weekTitle of weekTitles) {
+      const normalizedWeek = normalizeReportPageTitle(weekTitle);
+      const existingWeek = pagesState().pages.find((page) =>
+        page.parent_id === monthPage.id && normalizeReportPageTitle(page.title) === normalizedWeek
+      );
+      if (existingWeek) {
+        alreadyPresent += 1;
+        continue;
+      }
+      const data = await postJson(`${PAGES_API}&action=create`, {
+        parentId: monthPage.id,
+        title: weekTitle,
+        content: []
+      });
+      pagesState().pages.push(data.page);
+      markPagesChanged();
+      addedWeeks += 1;
+    }
+
+    pagesState().expanded.add(monthPage.id);
+    await loadPages();
+    await openPage(monthPage.id);
+    dialog?.close();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    setStatus(`Setup stopped after adding ${addedWeeks} of ${weekTitles.length} week page(s). ${detail} Reopen this form and submit again to add any missing titles; existing pages will be kept.`);
+    if (monthPage) {
+      pagesState().expanded.add(monthPage.id);
+      await loadPages();
+      await openPage(monthPage.id).catch(() => {});
+    }
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+  if (status && monthPage && !dialog?.open) {
+    status.textContent = `Done: ${addedWeeks} new Week page(s) added; ${alreadyPresent} matching page(s) already existed.`;
+  }
 }
 
 async function createChildPageForBlock(parentPageId) {
@@ -913,6 +1038,9 @@ function initSidebarEvents() {
   });
 
   $("#pages-new-root")?.addEventListener("click", () => createPage(null).catch(showError));
+  $("#pages-create-month-structure")?.addEventListener("click", openReportStructureDialog);
+  $("#pages-report-structure-form")?.addEventListener("submit", createReportStructure);
+  $("#pages-report-structure-cancel")?.addEventListener("click", () => $("#pages-report-structure-dialog")?.close());
 }
 
 function initEditorEvents() {
