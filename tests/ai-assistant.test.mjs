@@ -3373,3 +3373,91 @@ test("the system prompt says a sample is shape and the focus carries forward", a
   assert.match(prompt, /Next Week Focus Areas are given as continuity context/);
   assert.match(prompt, /still pending/);
 });
+
+
+test("a report pasted with a quote on the heading line is still a sample", async () => {
+  const { splitFormatSample } = await import("../.test-build/src/lib/ai-assistant.js");
+  const sample = [
+    "# Betz Lenz – Weekly Moderation Contribution Report",
+    "## November 15–23, 2026 | Week 3",
+    "",
+    "### Overview",
+    "",
+    "During the third reporting period of November, I continued supporting the community.",
+    "",
+    "### 1. Moderation & Community Health",
+    "",
+    "- Handled **63 support ticket conversations**.",
+    "",
+    "### 5. Metrics, Figures & Evidence",
+    "",
+    "| Metric | Value |\n|---|---:|\n| Support Ticket Conversations | 63 |\n".repeat(300)
+  ].join("\n");
+  assert.ok(sample.length > 12000, "the sample is longer than the instruction limit");
+
+  const { notes, sample: got } = splitFormatSample(`gawan mo ako ng report template/format tulad nito " ${sample}`);
+  assert.equal(notes, 'gawan mo ako ng report template/format tulad nito "');
+  assert.ok(got.length > 12000, "the whole report is the sample");
+  assert.match(got, /^# Betz Lenz/);
+});
+
+test("a long format sample is not a long instruction", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const sample = [
+    "# Betz Lenz – Weekly Moderation Contribution Report",
+    "## November 15–23, 2026 | Week 3",
+    "",
+    "### Overview",
+    "",
+    "During the third reporting period of November, I continued supporting the community.",
+    "",
+    "### 1. Moderation & Community Health",
+    "",
+    "- Handled **63 support ticket conversations**.",
+    "",
+    "### 5. Metrics, Figures & Evidence",
+    "",
+    "| Metric | Value |\n|---|---:|\n| Support Ticket Conversations | 63 |\n".repeat(300)
+  ].join("\n");
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction: `gawan mo ako ng report template/format tulad nito " ${sample}`,
+      askForNotes: true
+    }
+  });
+
+  assert.equal(drafted.statusCode, 200, JSON.stringify(drafted.json()));
+  assert.equal(drafted.json().needsInput, true, "the format is not the data");
+  assert.match(JSON.stringify(drafted.json().questions), /I have the format/);
+  assert.match(JSON.stringify(drafted.json().questions), /Which month and week/);
+});
+
+test("a format sample over its own limit is refused with its own message", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const sample = [
+    "# Title",
+    "## Period",
+    "",
+    "### One",
+    "",
+    "### Two",
+    "",
+    "### Three",
+    "",
+    "x".repeat(25000)
+  ].join("\n");
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: `do my report week 1 of december. Handled 40 tickets.\n\n${sample}` }
+  });
+
+  assert.equal(drafted.statusCode, 400);
+  assert.match(drafted.json().error, /format sample is \d+ characters; keep it under 24000/);
+});

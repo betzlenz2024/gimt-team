@@ -585,7 +585,8 @@ background function).
 
 | What | Limit |
 |---|---|
-| Instruction | 6,000 characters |
+| Instruction (the notes) | 12,000 characters |
+| Format sample (a pasted report to copy the shape of) | 24,000 characters |
 | Reply text | 2,000 characters |
 | Report (one response) | `max_tokens: 16384` — about 60,000 characters |
 | Page text read back per block | 1,200 characters |

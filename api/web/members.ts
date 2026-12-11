@@ -20,6 +20,7 @@ import { optionalEnv } from "../../src/lib/config.js";
 import { getSupabase, type Page, type PageBlock, type SupabaseRestClient } from "../../src/lib/supabase.js";
 import {
   AI_DRAFT_TTL_SECONDS,
+  AI_MAX_FORMAT_SAMPLE_LENGTH,
   AI_MAX_INSTRUCTION_LENGTH,
   findPageNamedIn,
   AiAssistantError,
@@ -630,6 +631,13 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     }
     if (instruction.length > AI_MAX_INSTRUCTION_LENGTH) {
       sendJson(response, 400, { ok: false, error: `Keep the instruction under ${AI_MAX_INSTRUCTION_LENGTH} characters.` });
+      return;
+    }
+    if (formatSample.length > AI_MAX_FORMAT_SAMPLE_LENGTH) {
+      sendJson(response, 400, {
+        ok: false,
+        error: `The format sample is ${formatSample.length} characters; keep it under ${AI_MAX_FORMAT_SAMPLE_LENGTH}.`
+      });
       return;
     }
 
