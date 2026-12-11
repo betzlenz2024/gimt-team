@@ -1435,22 +1435,39 @@ function sectionGroups(blocks: PageBlock[]): Map<number, PageBlock[]> {
   return groups;
 }
 
-function sectionWordCount(blocks: PageBlock[]): number {
+/** "Nothing to report" is an answer, not a thin section: do not pad it. */
+const NOTHING_TO_REPORT = /\b(?:nothing to report|no (?:new |other |additional |major |further )?(?:issues?|challenges?|updates?|activities?|changes?|items?|work|concerns?)(?:\s+(?:were|was|reported|identified|noted|to report))?|none reported|not mentioned)\b/i;
+
+function sentenceCount(blocks: PageBlock[]): number {
   const text: string[] = [];
-  blockTextForNumbers(blocks.filter((block) => !isSectionHeading(block)), text);
-  return text.join(" ").replace(/https?:\/\/\S+/g, " ").match(/[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+  blockTextForNumbers(blocks, text);
+  return (text.join(" ").match(/[.!?](?:\s|$)/g) ?? []).length;
 }
 
+function hasTable(blocks: PageBlock[]): boolean {
+  return blocks.some((block) => block.type === "table" || (block.children ?? []).some((child) => child.type === "table"));
+}
+
+function hasList(blocks: PageBlock[]): boolean {
+  return blocks.some((block) => /^\s*(?:[-*•]|\d{1,2}[.)])\s/.test(block.text ?? ""));
+}
+
+/**
+ * Which sections are too thin to keep. The template asks for two to four
+ * sentences per section, a table in 5 and a numbered list in 7. An eighteen-word
+ * count let one long sentence through, and that is what a thin report looked
+ * like: every section present, every section one line.
+ */
 function sectionsNeedingDetail(blocks: PageBlock[]): number[] {
   return [...sectionGroups(blocks).entries()]
-    .filter(([, section]) => {
+    .filter(([number, section]) => {
       const bodyBlocks = section.filter((block) => !isSectionHeading(block));
       const text: string[] = [];
       blockTextForNumbers(bodyBlocks, text);
-      const body = text.join(" ").toLowerCase();
-      // Do not pad sections that explicitly say there was nothing to report.
-      if (/\b(?:nothing to report|no (?:new |other |additional |major |further )?(?:issues?|challenges?|updates?|activities?|changes?|items?|work|concerns?)(?:\s+(?:were|was|reported|identified|noted|to report))?|none reported|not mentioned)\b/i.test(body)) return false;
-      return sectionWordCount(section) < 18;
+      if (NOTHING_TO_REPORT.test(text.join(" ").toLowerCase())) return false;
+      if (number === 5) return !hasTable(bodyBlocks);
+      if (number === 7) return !hasList(bodyBlocks);
+      return sentenceCount(bodyBlocks) < 2 && !hasList(bodyBlocks);
     })
     .map(([number]) => number);
 }
