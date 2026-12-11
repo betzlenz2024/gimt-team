@@ -950,6 +950,83 @@ test("a weekly report is appended inside the matching toggle on the open parent 
   assert.deepEqual(written.content[1].children ?? [], [], "Week 2 is unchanged");
 });
 
+test("Auto mode resolves a named week to its month-page toggle even when another parent is open", async () => {
+  reset();
+  const testAdminId = "auto-toggle-week-route";
+  const previousAdminIds = process.env.AI_ASSISTANT_ADMINS;
+  process.env.AI_ASSISTANT_ADMINS = testAdminId;
+  const cookie = await sessionCookie(testAdminId, "Betz");
+  const mainId = await createPage(cookie, "Betz Lenz – Community Moderation Coordination Reports", []);
+  await createPage(cookie, "November 2026 Community Moderation Monthly Report", [
+    { id: "nov-week4", type: "toggle", level: 2, text: "Week 4: November 24–30", children: [
+      { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
+      { type: "paragraph", text: "Carry forward the unresolved faucet contract follow-up until the team responds." }
+    ] }
+  ], mainId);
+  const decemberId = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
+    { id: "dec-week1-toggle", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] },
+    { id: "dec-week2-toggle", type: "toggle", level: 2, text: "Week 2: December 8–14", children: [] }
+  ], mainId);
+  const sectionNames = [
+    "Moderation & Community Health", "User Support & Onboarding", "Recurring Issues & Technical Follow-ups",
+    "Community & Ecosystem Support", "Metrics, Figures & Evidence", "Key Outcomes", "Next Week Focus Areas",
+    "Challenges Encountered", "Additional Notes & Recommendations", "Overall Contribution"
+  ];
+  const completeBlocks = [
+    { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+    { type: "heading", level: 2, text: "December Week 1 (December 1–7, 2026)" },
+    ...sectionNames.flatMap((name, index) => {
+      const number = index + 1;
+      if (number === 5) return [
+        { type: "heading", level: 3, text: `${number}. ${name}` },
+        { type: "table", header: true, rows: [["Metric", "Value"], ["Support ticket conversations", "40"]] },
+        { type: "paragraph", text: "Metric Definitions: Support ticket conversations count the cases handled during this reporting period, using the same definition as the team report template." }
+      ];
+      return [
+        { type: "heading", level: 3, text: `${number}. ${name}` },
+        { type: "paragraph", text: `This section describes the specific work completed during this reporting period and explains how it supported community members. It also records any relevant follow-up still underway, without adding unsupported facts.` }
+      ];
+    })
+  ];
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPageId: null,
+    targetToggleId: null,
+    targetPath: ["A model-invented page"],
+    title: "A model-invented page",
+    blocks: completeBlocks
+  };
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction: "Please do my report week 1 of December. Handled 40 support ticket conversations.",
+      openPageId: mainId
+    }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  const draft = drafted.json().draft;
+  assert.equal(draft.pageId, decemberId);
+  assert.equal(draft.mode, "patch");
+  assert.equal(draft.targetToggleTitle, "Week 1: December 1–7");
+  assert.equal(draft.operations[0].op, "append_children");
+  assert.equal(draft.operations[0].id, "dec-week1-toggle");
+  assert.equal(draft.blocks.filter((block) => block.type === "heading" && block.level === 3).length, 10);
+  assert.equal(store.pages.length, 3, "the assistant does not create a new page");
+  assert.match(lastModelPrompt, /Carry forward the unresolved faucet contract follow-up/);
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
+  if (previousAdminIds === undefined) delete process.env.AI_ASSISTANT_ADMINS;
+  else process.env.AI_ASSISTANT_ADMINS = previousAdminIds;
+  assert.equal(applied.statusCode, 200);
+  const written = store.pages.find((page) => page.id === decemberId);
+  assert.equal(written.content[0].children.length, completeBlocks.length);
+  assert.deepEqual(written.content[1].children ?? [], [], "the other week toggle remains unchanged");
+});
+
 test("no reference is added when the page you are looking at is the one being written", async () => {
   reset();
   const cookie = await sessionCookie("nena", "Nena");
@@ -2046,8 +2123,16 @@ test("section numbers and dates are not counted as figures", async () => {
       { type: "heading", level: 2, text: "November Week 4 (November 24–30, 2026)" },
       { type: "heading", level: 3, text: "1. Moderation & Community Health" },
       { type: "paragraph", text: "1. Handled 40 support ticket conversations." },
+      ...[2, 3, 4, 5, 6].flatMap((number) => [
+        { type: "heading", level: 3, text: `${number}. Section ${number}` },
+        { type: "paragraph", text: "This section describes work recorded during the reporting period and explains its context for community members." }
+      ]),
       { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
-      { type: "paragraph", text: "Follow up on the 2 reported bugs." }
+      { type: "paragraph", text: "Follow up on the 2 reported bugs." },
+      ...[8, 9, 10].flatMap((number) => [
+        { type: "heading", level: 3, text: `${number}. Section ${number}` },
+        { type: "paragraph", text: "This section describes work recorded during the reporting period and explains its context for community members." }
+      ])
     ],
     operations: [], summary: "Writes it.", questions: []
   };
@@ -2217,7 +2302,7 @@ test("last week's report is put in front of the model, and is not copied", async
   assert.match(lastSystemPrompt, /Their figures, names, dates and links are not yours/);
 });
 
-test("December Week 1 reads only November Week 4 focus from the parent-page toggle", async () => {
+test("December Week 1 uses November Week 4 as the report shape and continuity source", async () => {
   reset();
   const testAdminId = "december-toggle-prev-week";
   const previousAdminIds = process.env.AI_ASSISTANT_ADMINS;
@@ -2262,9 +2347,11 @@ test("December Week 1 reads only November Week 4 focus from the parent-page togg
   assert.equal(drafted.json().draft.pageId, decemberId);
   assert.equal(drafted.json().draft.targetToggleTitle, "Week 1: December 1–7");
   assert.match(lastModelPrompt, /November 2026 Community Moderation Monthly Report \/ Week 4: November 24–30/);
+  assert.match(lastModelPrompt, /Historical-only metric: 6,710/, "the selected report is available as a read-only format reference");
   assert.match(lastModelPrompt, /Previous week's Next Week Focus Areas/);
   assert.match(lastModelPrompt, /Follow up on the two banned-wallet faucet reports until the team responds/);
-  assert.doesNotMatch(lastModelPrompt, /WRONG WEEK FOCUS|Historical-only metric: 6,710/);
+  assert.doesNotMatch(lastModelPrompt, /WRONG WEEK FOCUS/);
+  assert.match(lastSystemPrompt, /Reference page.*never copy its figures or facts/);
   assert.match(lastSystemPrompt, /Their figures, names, dates and links are not yours/);
 });
 
@@ -2686,6 +2773,35 @@ test("a report that stops at section five is asked for the rest", async () => {
   assert.equal(prompts.length, 2, "one call to write, one to continue");
   assert.match(prompts[1], /Sections already written: 1, 2, 3, 4, 5/);
   assert.match(prompts[1], /add missing sections 6, 7, 8, 9, 10/);
+});
+
+test("a weekly report that remains incomplete after repair is rejected, not drafted short", async () => {
+  const sectionBlocks = (numbers) => numbers.flatMap((number) => [
+    { type: "heading", level: 3, text: `${number}. Section ${number}` },
+    { type: "paragraph", text: "This section explains the work recorded during the reporting period and the relevant follow-up for community members without inventing any additional facts." }
+  ]);
+  const initial = {
+    mode: "create", targetPageId: null, newPageParentId: null, title: "Week 1", summary: "", questions: [], operations: [],
+    blocks: [
+      { type: "heading", level: 1, text: "Weekly report" },
+      ...sectionBlocks([1, 2, 3, 4, 5])
+    ]
+  };
+  const partialContinuation = { ...initial, blocks: sectionBlocks([6, 7]) };
+  const lastPartial = { ...initial, blocks: sectionBlocks([8]) };
+  const replies = [initial, partialContinuation, lastPartial];
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify(replies.shift()) }, finish_reason: "stop" }] })
+  });
+  process.env.OPENAI_API_KEY = "test-key";
+  const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+
+  await assert.rejects(
+    requestAiDraft({ instruction: "Write my weekly report week 1 of december.", page: null, candidates: [], openPageId: null }),
+    /weekly report could not be completed: sections 9, 10 are still missing/
+  );
 });
 
 test("a present but underdeveloped section is rewritten without duplication", async () => {
