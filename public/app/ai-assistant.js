@@ -384,9 +384,8 @@ async function generate() {
       pushTurn({ kind: "questions", draft: { questions: data.questions || [] } });
     } else if (data.draft) {
       supersedePendingDrafts();
-      // The server writes a draft that cannot lose anything straight away: a
-      // new page, or one that is still empty. Anything that would replace or
-      // patch existing content still waits for Proceed.
+      // Nothing is written until Proceed: every draft waits in the transcript,
+      // and the page changes only on that click.
       pushTurn({
         kind: "draft",
         state: data.applied ? "applied" : "pending",
