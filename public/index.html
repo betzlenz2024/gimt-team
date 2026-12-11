@@ -44,15 +44,24 @@
           </button>
         </div>
       </div>
-      <nav class="dashboard-shell max-w-screen-2xl mx-auto px-3 sm:px-4 pb-2.5 flex gap-1.5 overflow-x-auto" role="tablist">
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="community-summary">Community Concerns</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="home">Home</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="activity">Activity History</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="stats">Stats</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="proof">Proof of Work</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="tickets">Support Tickets</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="ticket-search">Ticket Search</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="pages" id="pages-tab-btn">Pages</button>
+      <nav class="dashboard-shell dashboard-nav max-w-screen-2xl mx-auto px-3 sm:px-4 pb-2.5" role="tablist" aria-label="Dashboard sections">
+        <div class="nav-tab-group" role="group" aria-label="Overview">
+          <span class="nav-group-label" aria-hidden="true">Overview</span>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="home">Home</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="community-summary">Community Concerns</button>
+        </div>
+        <div class="nav-tab-group" role="group" aria-label="Reports and records">
+          <span class="nav-group-label" aria-hidden="true">Reports &amp; records</span>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="pages" id="pages-tab-btn">Reports &amp; Pages</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="proof">Proof of Work</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="activity">Activity History</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="stats">Stats</button>
+        </div>
+        <div class="nav-tab-group" role="group" aria-label="Support">
+          <span class="nav-group-label" aria-hidden="true">Support</span>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="tickets">Support Tickets</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="ticket-search">Ticket Search</button>
+        </div>
         <button class="tab-btn hidden" role="tab" aria-selected="false" data-tab="member" id="member-tab-btn">Member Profile</button>
       </nav>
     </header>
@@ -93,7 +102,7 @@
             <h3 class="home-directory-title text-xl font-bold text-slate-950 dark:text-white">Team Directory</h3>
             <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Choose a member to review their Proof of Work submissions.</p>
             <p class="mt-2 text-[11px] text-slate-500 dark:text-slate-400">Default range: last 7 days · customize from the profile</p>
-            <button type="button" id="home-pages-btn" class="home-pages-btn">📄 Open Pages</button>
+            <button type="button" id="home-pages-btn" class="home-pages-btn">📄 Open Reports &amp; Pages</button>
           </div>
           <div id="home-members-grid" class="home-members-grid">
             <p class="text-sm text-slate-500 dark:text-slate-400">Loading team members…</p>
@@ -521,7 +530,7 @@
           <div class="pg-layout">
             <aside class="pg-sidebar" id="pages-sidebar">
               <div class="pg-sidebar-head">
-                <h2>Pages</h2>
+                <h2>Reports &amp; Pages</h2>
                 <div class="pg-sidebar-head-actions">
                   <button type="button" id="pages-back-home" class="pg-btn">← Home</button>
                   <button type="button" id="pages-new-root" class="pg-btn pg-btn-primary">＋ New page</button>
@@ -530,6 +539,7 @@
               <div id="pages-sidebar-tree" class="pg-sidebar-tree">
                 <p class="pg-sidebar-empty">Loading pages…</p>
               </div>
+              <p class="pg-sidebar-note pg-report-hint">Suggested report layout: <strong>Reports → Year → Month</strong>, then use <strong>Toggle heading</strong> blocks for Week 1–4 inside each monthly report.</p>
               <p class="pg-sidebar-note">Every team member can see all pages. Only the member who created a page can edit it.</p>
             </aside>
             <div id="pages-editor" class="pg-editor"></div>
