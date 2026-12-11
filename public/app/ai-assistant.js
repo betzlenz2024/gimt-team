@@ -230,7 +230,29 @@ function renderTranscript() {
  * A draft as plain text. It goes back to the model on the next turn, so
  * "ilagay mo ito sa week 1" has the whole report to move — not a summary of it.
  */
-function draftHistoryText(draft) {
+/**
+ * Older drafts go into the conversation as their shape, not their prose: a
+ * week of reports is 60,000 characters of text, and replaying all of it pushed
+ * the newest turn out of the window. The text of an applied draft is on its
+ * page, which the server sends separately.
+ */
+function draftShapeText(draft) {
+  const headings = (draft.blocks || [])
+    .filter((block) => block.type === "heading")
+    .map((block) => block.text)
+    .filter(Boolean);
+  const figures = (draft.blocks || [])
+    .filter((block) => block.type === "table" && block.table)
+    .flatMap((block) => block.table.rows.map((row) => `| ${row.join(" | ")} |`));
+  const parts = [draftLabel(draft).trim()];
+  if (draft.title) parts.push(`Title: ${draft.title}`);
+  if (headings.length) parts.push(`Sections: ${headings.join(" / ")}`);
+  if (figures.length) parts.push(figures.slice(0, 12).join("\n"));
+  return parts.join("\n").slice(0, 1200);
+}
+
+function draftHistoryText(draft, full) {
+  if (!full) return draftShapeText(draft);
   const lines = [];
   for (const block of draft.blocks || []) {
     if (block.type === "table" && block.table) {
@@ -255,15 +277,19 @@ function draftLabel(draft) {
 /** The conversation the server replays to the model. Capped by the server too. */
 function buildHistory() {
   const messages = [];
+  const drafts = turns.filter((turn) => turn.kind === "draft" && (turn.state === "pending" || turn.state === "applied"));
+  // Only the newest draft is replayed in full: it is the one "continue that"
+  // and "add section 7" are about. The rest are shape.
+  const newest = drafts[drafts.length - 1];
   for (const turn of turns) {
     if (turn.kind === "user") messages.push({ role: "user", content: turn.text });
     else if (turn.kind === "reply") messages.push({ role: "assistant", content: turn.text });
     else if (turn.kind === "draft" && (turn.state === "pending" || turn.state === "applied")) {
-      const text = draftHistoryText({ ...turn.draft, applied: turn.state === "applied" });
+      const text = draftHistoryText({ ...turn.draft, applied: turn.state === "applied" }, turn === newest);
       if (text) messages.push({ role: "assistant", content: text });
     }
   }
-  return messages.slice(-12);
+  return messages.slice(-20);
 }
 
 /** Grow the composer to fit what was typed; CSS caps the height and adds the scroll. */
