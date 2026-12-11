@@ -308,6 +308,17 @@ export function weekNumberOf(title: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/** Find the requested week toggle without assuming how many weeks a month has. */
+export function findWeekToggleByNumber(blocks: PageBlock[], weekNumber: number): PageBlock | null {
+  for (const block of blocks ?? []) {
+    const weekInLabel = /\bweek\s*(\d{1,2})\b/i.exec(block.text ?? "");
+    if (block.type === "toggle" && weekInLabel && Number(weekInLabel[1]) === weekNumber) return block;
+    const nested = block.children?.length ? findWeekToggleByNumber(block.children, weekNumber) : null;
+    if (nested) return nested;
+  }
+  return null;
+}
+
 /**
  * A greeting, a thank you, an acknowledgement. These are answered in "reply"
  * and must never produce content, whatever the model decides: a moderator who
@@ -1203,7 +1214,9 @@ export function collectNumberWords(text: string): Set<string> {
 
 function blockTextForNumbers(blocks: PageBlock[], into: string[]): void {
   for (const block of blocks) {
-    if (block.text) into.push(block.text);
+    const isNumberedSectionHeading = block.type === "heading" && block.level === 3
+      && /^\s*\d{1,2}[.)]\s/.test(block.text ?? "");
+    if (block.text && !isNumberedSectionHeading) into.push(block.text);
     if (block.table) {
       for (const row of block.table.rows) into.push(row.join(" "));
     }
@@ -1554,6 +1567,15 @@ export async function requestAiDraft(input: AiDraftInput): Promise<AiDraftPayloa
 
   if (!input.conversationOnly && sectionsWritten(payload.blocks).length > 0) {
     payload.blocks = orderSections(splitMergedHeadings(payload.blocks));
+    const written = new Set(sectionsWritten(payload.blocks));
+    const missing = Array.from({ length: WEEKLY_SECTION_COUNT }, (_, index) => index + 1)
+      .filter((number) => !written.has(number));
+    if (missing.length > 0) {
+      throw new AiAssistantError(
+        `The weekly report could not be completed: section${missing.length === 1 ? "" : "s"} `
+        + `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} still missing. Nothing was saved; please try again.`
+      );
+    }
   }
   return payload;
 }

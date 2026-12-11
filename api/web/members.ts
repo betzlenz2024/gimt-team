@@ -30,6 +30,7 @@ import {
   isAiAdmin,
   isAiConfigured,
   countContentBlocks,
+  findWeekToggleByNumber,
   pageOutlineText,
   subpageContextText,
   prioritiseOutlineRows,
@@ -628,6 +629,8 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       .join("\n");
     const explicitPageId = typeof body.pageId === "string" && body.pageId ? body.pageId : null;
     const requestedOpenId = typeof body.openPageId === "string" && body.openPageId ? body.openPageId : null;
+    const period = parseReportPeriod(instruction);
+    const conversationOnly = isConversationalInstruction(instruction) || isInformationalQuestion(instruction);
 
     // Only pages this member created are offered to the model, so it can never
     // name a page the member could not edit anyway.
@@ -647,7 +650,22 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // The page whose blocks the model may patch: the one the member picked, or
     // the one that is open. An open page owned by someone else is simply not
     // shown, rather than failing the request.
-    const outlinedPageId = explicitPageId ?? (requestedOpenId && allowedPageIds.has(requestedOpenId) ? requestedOpenId : null);
+    let outlinedPageId = explicitPageId ?? (requestedOpenId && allowedPageIds.has(requestedOpenId) ? requestedOpenId : null);
+    let automaticToggleTarget: { pageId: string; toggle: PageBlock } | null = null;
+    if (!explicitPageId && !conversationOnly && period.monthName && period.weekNumber !== null) {
+      const openSummary = owned.find((candidate) => candidate.id === outlinedPageId) ?? null;
+      const monthPage = openSummary && monthNameOfTitle(openSummary.title || "") === period.monthName
+        ? openSummary
+        : [...owned].reverse().find((candidate) => monthNameOfTitle(candidate.title || "") === period.monthName) ?? null;
+      if (monthPage) {
+        const monthContent = await getPageById(db, monthPage.id);
+        const toggle = monthContent ? findWeekToggleByNumber(monthContent.content, period.weekNumber) : null;
+        if (toggle) {
+          outlinedPageId = monthPage.id;
+          automaticToggleTarget = { pageId: monthPage.id, toggle };
+        }
+      }
+    }
     const page = outlinedPageId ? await getPageById(db, outlinedPageId) : null;
     if (outlinedPageId && !page) {
       sendJson(response, 404, { ok: false, error: "Page not found." });
@@ -659,7 +677,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // last week's" is the common case, and the model otherwise only ever sees one
     // page at a time.
     const referenceId =
-      requestedOpenId && requestedOpenId !== outlinedPageId && allowedPageIds.has(requestedOpenId)
+      !automaticToggleTarget && requestedOpenId && requestedOpenId !== outlinedPageId && allowedPageIds.has(requestedOpenId)
         ? requestedOpenId
         : null;
     const openReferencePage = referenceId ? await getPageById(db, referenceId) : null;
@@ -723,13 +741,10 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // "Good evening" after a report is a greeting, not a second report. The
     // model is told so, and whatever it sends back is dropped below: a chat turn
     // must never write, whatever the model decides.
-    const conversationOnly = isConversationalInstruction(instruction) || isInformationalQuestion(instruction);
-
     // The report written before this one is the shape to copy: how deep each
     // section goes, how the metrics were defined last time, what the previous
     // week promised for this one. The model sees one page at a time, so without
     // this it writes a thin report even when the instruction is thin.
-    const period = parseReportPeriod(instruction);
     const previousReportId = findPreviousReportPageId(
       summaries.map((row) => ({ id: row.id, parentId: row.parent_id, title: row.title || "" })),
       blocksById,
@@ -740,18 +755,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     const selectedPreviousReport = selectPreviousWeekReport(previousReportPage, period);
     const priorWeekFocus = previousReportPage ? extractPreviousWeekFocus(previousReportPage, period) : "";
     const previousWeekPage = previousReportPage && selectedPreviousReport
-      ? {
-          ...previousReportPage,
-          ...selectedPreviousReport,
-          // When the source is a month container, keep the reference to the
-          // continuity section only; other week metrics are not this week's facts.
-          content: selectedPreviousReport === previousReportPage || !priorWeekFocus
-            ? selectedPreviousReport.content
-            : [
-                { id: "previous-week-focus-heading", type: "heading" as const, level: 3 as const, text: "7. Next Week Focus Areas" },
-                { id: "previous-week-focus-text", type: "paragraph" as const, text: priorWeekFocus }
-              ]
-        }
+      ? { ...previousReportPage, ...selectedPreviousReport }
       : null;
 
     // The open page is a shape only when it belongs to the period being written.
@@ -823,6 +827,21 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         return;
       }
       throw error;
+    }
+
+    // Auto mode can infer the exact page and toggle from the request itself.
+    // Do not let a model's mistaken "create" choice turn this into a new page.
+    if (automaticToggleTarget && !conversationOnly) {
+      payload = {
+        ...payload,
+        mode: "patch" as const,
+        targetPageId: automaticToggleTarget.pageId,
+        newPageParentId: null,
+        targetToggleId: automaticToggleTarget.toggle.id,
+        targetPath: [],
+        title: null,
+        operations: []
+      };
     }
 
     if (conversationOnly) {
