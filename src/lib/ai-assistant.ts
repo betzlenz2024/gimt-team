@@ -1216,7 +1216,8 @@ export function collectNumberWords(text: string): Set<string> {
 
 function blockTextForNumbers(blocks: PageBlock[], into: string[]): void {
   for (const block of blocks) {
-    const isNumberedSectionHeading = block.type === "heading" && block.level === 3
+    const isNumberedSectionHeading = block.type === "heading"
+      && (block.level === 2 || block.level === 3)
       && /^\s*\d{1,2}[.)]\s/.test(block.text ?? "");
     if (block.text && !isNumberedSectionHeading) into.push(block.text);
     if (block.table) {
@@ -1380,8 +1381,8 @@ function orderSections(blocks: PageBlock[]): PageBlock[] {
   const groups = new Map<number, PageBlock[]>();
   let current = 0;
   for (const block of blocks) {
-    if (block.type === "heading" && block.level === 3) {
-      const number = Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0);
+    if (isSectionHeading(block)) {
+      const number = sectionNumber(block);
       if (number > 0) {
         current = number;
         if (!groups.has(number)) groups.set(number, []);
@@ -1397,20 +1398,33 @@ function orderSections(blocks: PageBlock[]): PageBlock[] {
   return ordered;
 }
 
-/** The numbered level-3 sections a draft already has. */
+/**
+ * A numbered section, at either level. The model sometimes answers "1.
+ * Moderation & Community Health" as an h2 instead of the h3 the prompt asks
+ * for; counting only h3 said the draft had no sections, so nothing was asked
+ * for and a five-section report was offered as complete.
+ */
+function isSectionHeading(block: PageBlock): boolean {
+  if (block.type !== "heading") return false;
+  if (block.level !== 2 && block.level !== 3) return false;
+  return Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0) > 0;
+}
+
+function sectionNumber(block: PageBlock): number {
+  return Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0);
+}
+
+/** The numbered sections a draft already has. */
 function sectionsWritten(blocks: PageBlock[]): number[] {
-  return blocks
-    .filter((block) => block.type === "heading" && block.level === 3)
-    .map((block) => Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0))
-    .filter((value) => value > 0);
+  return blocks.filter(isSectionHeading).map(sectionNumber).filter((value) => value > 0);
 }
 
 function sectionGroups(blocks: PageBlock[]): Map<number, PageBlock[]> {
   const groups = new Map<number, PageBlock[]>();
   let current = 0;
   for (const block of blocks) {
-    if (block.type === "heading" && block.level === 3) {
-      const number = Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0);
+    if (isSectionHeading(block)) {
+      const number = sectionNumber(block);
       if (number > 0) {
         current = number;
         if (!groups.has(number)) groups.set(number, []);
@@ -1423,14 +1437,14 @@ function sectionGroups(blocks: PageBlock[]): Map<number, PageBlock[]> {
 
 function sectionWordCount(blocks: PageBlock[]): number {
   const text: string[] = [];
-  blockTextForNumbers(blocks.filter((block) => !(block.type === "heading" && block.level === 3)), text);
+  blockTextForNumbers(blocks.filter((block) => !isSectionHeading(block)), text);
   return text.join(" ").replace(/https?:\/\/\S+/g, " ").match(/[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
 }
 
 function sectionsNeedingDetail(blocks: PageBlock[]): number[] {
   return [...sectionGroups(blocks).entries()]
     .filter(([, section]) => {
-      const bodyBlocks = section.filter((block) => !(block.type === "heading" && block.level === 3));
+      const bodyBlocks = section.filter((block) => !isSectionHeading(block));
       const text: string[] = [];
       blockTextForNumbers(bodyBlocks, text);
       const body = text.join(" ").toLowerCase();
@@ -1450,7 +1464,7 @@ function mergeSectionContinuation(original: PageBlock[], continuation: PageBlock
     const replacement = replacements.get(number);
     if (replacement?.length) groups.set(number, replacement);
   }
-  const firstSection = base.findIndex((block) => block.type === "heading" && block.level === 3 && Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0) > 0);
+  const firstSection = base.findIndex(isSectionHeading);
   const prefix = firstSection < 0 ? base : base.slice(0, firstSection);
   return orderSections([
     ...prefix,
