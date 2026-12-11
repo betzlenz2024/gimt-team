@@ -222,6 +222,8 @@ export function buildAiSystemPrompt(): string {
     '20. If the instruction asks for a report but names no month and no week, and no page is open, do not guess and do not pick a page: put "Which month and week should this report go to?" in "questions" and return empty "blocks". When the moderator answers, write the report and set "targetPath" from the answer.',
     '21. Every link in the instruction must appear in the report as [text](url), in the section it belongs to: a support, dashboard or report link under section 1, a vault, contract or explorer link under section 4. Never drop a link, never shorten a url and never invent one.',
     '22. A reference report or the house example is the shape to match: the same sections, the same depth (a section that fills three sentences there does not drop to one here) and the same definitions for the same metrics. Their figures, names, dates and links are not yours — only what the instruction states goes into the new report.',
+    '24. A format sample is the layout to copy exactly: the same heading levels, the same numbered sections, the same subsections and table columns, the same depth. Every sentence is written from the notes. Its figures, names, dates and links are examples from an older period and never appear in the new report unless the notes repeat them.',
+    '25. The previous week\'s Next Week Focus Areas are given as continuity context. An item the notes do not report as finished goes into section 7 as still pending; never write that it was completed unless the notes say so.',
     '23. When the instruction asks for a report or a page and is thin, general elaboration is allowed and expected: what a moderator does with a support ticket, what a vault or a ledger is for, what is still pending, why a figure matters. Write it in general terms. Never add a number, a name, a date, a link or an outcome the instruction does not state. This rule never turns a greeting into a report: a "good evening" or a "thanks" is answered in "reply" and nothing is written.',
     '24. For a weekly report, use the previous report’s section 7 (when supplied) as continuity context. Relate this week’s notes to those priorities only where the notes support it; do not claim a planned task was completed without evidence. If its status is not stated, label it as still pending, ongoing, or not confirmed rather than completed.',
     '25. When a report belongs inside an existing toggle heading on the currently open page, return that toggle block id in targetToggleId, leave targetPath empty, and return the report blocks separately. The server appends them as children of that toggle without replacing the page. Choose among the toggle headings actually shown in the page outline; never invent an id. Prefer this over creating a child page when the user refers to a visible toggle.',
@@ -768,6 +770,8 @@ export function buildAiUserPrompt(input: {
   pageOutline?: string | null;
   subpageText?: string | null;
   history?: AiChatMessage[];
+  /** A pasted report whose shape is copied; its figures are examples. */
+  formatSample?: string | null;
 }): string {
   const outline = pageBlockOutline(input.page);
   const candidates = input.candidates.length
@@ -883,6 +887,13 @@ export function buildAiUserPrompt(input: {
     "",
     priorWeekFocus,
     "",
+    input.formatSample
+      ? [
+          "Format sample (shape only — its figures, names, dates and links belong to an older period; copy the structure, never the content):",
+          input.formatSample
+        ].join("\n")
+      : "",
+    "",
     example,
     "",
     input.pinnedPath ? 'Write into that page: "patch" if the instruction changes specific lines, "append" for a new section, "replace" to rewrite it.' : "",
@@ -892,6 +903,45 @@ export function buildAiUserPrompt(input: {
     "",
     checklist
   ].filter((line) => line !== "").join("\n");
+}
+
+/**
+ * The draft as Markdown, for the moderator to copy into the editor instead of
+ * applying it. Headings keep their level, tables keep their columns.
+ */
+export function blocksToMarkdown(blocks: PageBlock[], depth = 0): string {
+  const lines: string[] = [];
+  for (const block of blocks) {
+    const indent = "  ".repeat(depth);
+    if (block.type === "heading") {
+      lines.push("", `${"#".repeat(block.level ?? 3)} ${block.text}`, "");
+    } else if (block.type === "toggle") {
+      lines.push("", `${"#".repeat((block.level ?? 3) + 1)} ${block.text}`, "");
+      if (block.children?.length) lines.push(blocksToMarkdown(block.children, depth + 1).trim(), "");
+    } else if (block.type === "table") {
+      const rows = block.table?.rows ?? [];
+      const width = rows[0]?.length ?? 0;
+      if (!rows.length) continue;
+      lines.push("");
+      rows.forEach((row, index) => {
+        const cells = Array.from({ length: width }, (_, cell) => ` ${(row[cell] ?? "").replace(/\|/g, "\\|")} `);
+        lines.push(`|${cells.join("|")}|`);
+        if (index === 0 && block.table?.header) {
+          lines.push(`|${Array.from({ length: width }, () => "---").join("|")}|`);
+        }
+      });
+      lines.push("");
+    } else if (block.type === "image") {
+      lines.push(`${indent}![${block.text || "image"}](${block.image?.url ?? ""})`);
+    } else if (block.type === "subpage") {
+      continue;
+    } else {
+      const text = (block.text ?? "").trim();
+      if (!text) continue;
+      lines.push(...text.split(/\r?\n/).map((line) => `${indent}${line}`), "");
+    }
+  }
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function stripCodeFences(raw: string): string {
@@ -1325,6 +1375,52 @@ export interface AiDraftInput {
   subpageText?: string | null;
   priorWeekFocus?: string | null;
   history?: AiChatMessage[];
+  /** A pasted report to copy the shape of; its figures and dates are examples. */
+  formatSample?: string | null;
+  /** Ask for the notes instead of writing a report from nothing. */
+  askForNotes?: boolean;
+}
+
+/** A request to write a report, as opposed to a report pasted as a sample. */
+const REPORT_REQUEST = /\b(?:do my report|make my report|write my report|my weekly report|report ko|gawa(?:n)? mo(?: ako)?(?: ng)? report|gawan mo ako ng report)\b/i;
+
+const MONTH_WORD = /\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b/gi;
+
+/**
+ * A pasted report is a format to follow, not the period to write about. Its own
+ * "November 15–23, 2026 | Week 3" line decided the target month before this
+ * existed, and its figures counted as data the moderator had supplied. Split it
+ * out and keep the notes.
+ */
+export function splitFormatSample(text: string): { notes: string; sample: string } {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^#\s+\S/.test(line));
+  if (start < 0) return { notes: text, sample: "" };
+  const headings = lines.slice(start).filter((line) => /^#{2,4}\s+\S/.test(line)).length;
+  if (headings < 3) return { notes: text, sample: "" };
+  // The notes usually follow the sample, sometimes with the request in front.
+  // The request line is the boundary; without one the sample runs to the end.
+  const request = lines.findIndex((line, index) => index > start && REPORT_REQUEST.test(line));
+  const end = request > start ? request : lines.length;
+  return {
+    notes: [...lines.slice(0, start), ...lines.slice(end)].join("\n").trim(),
+    sample: lines.slice(start, end).join("\n").trim()
+  };
+}
+
+/**
+ * A report was asked for and nothing to write it from was given: no figure, no
+ * link, only the month and the week. The answer is the notes, not a report.
+ */
+export function asksForReportWithoutNotes(text: string): boolean {
+  if (!REPORT_REQUEST.test(text)) return false;
+  const rest = text
+    .replace(/\b(?:week|linggo)\s*\d{1,2}\b/gi, " ")
+    .replace(MONTH_WORD, " ")
+    .replace(/\b20\d{2}\b/g, " ");
+  if (/https?:\/\//i.test(rest)) return false;
+  if (/\d/.test(rest)) return false;
+  return rest.split(/\s+/).filter(Boolean).length < 25;
 }
 
 const WEEKLY_SECTION_COUNT = 10;
@@ -1574,6 +1670,13 @@ function headingText(blocks: PageBlock[], into: string[] = []): string[] {
  * which sections exist and which are missing.
  */
 export async function requestAiDraft(input: AiDraftInput): Promise<AiDraftPayload> {
+  if (input.askForNotes && asksForReportWithoutNotes(input.instruction)) {
+    const question = "Paste your notes for this period — the figures, the links and what happened — and I will write the report. If there are none, say \"general\" and I will write it from the dashboard figures.";
+    return {
+      mode: "create", targetPageId: null, newPageParentId: null, targetToggleId: null, targetPath: [],
+      title: null, blocks: [], operations: [], summary: "", questions: [question], reply: question
+    };
+  }
   const payload = await requestOnce(input, "");
   if (input.conversationOnly || payload.blocks.length === 0 || payload.questions.length > 0) return payload;
   if (wantsMonthlySummary(input.instruction)) return payload;

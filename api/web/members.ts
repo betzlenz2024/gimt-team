@@ -29,7 +29,9 @@ import {
   getAiModel,
   isAiAdmin,
   isAiConfigured,
+  blocksToMarkdown,
   countContentBlocks,
+  splitFormatSample,
   findWeekToggleByNumber,
   pageOutlineText,
   subpageContextText,
@@ -616,7 +618,12 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       sendJson(response, 400, { ok: false, error: "Expected a JSON body." });
       return;
     }
-    const instruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+    // A pasted report is a format sample, not the period being written about:
+    // its "November 15–23, 2026 | Week 3" line and its figures must not become
+    // the target month and the supplied data.
+    const { notes: instruction, sample: formatSample } = splitFormatSample(
+      typeof body.instruction === "string" ? body.instruction.trim() : ""
+    );
     if (!instruction) {
       sendJson(response, 400, { ok: false, error: "Write what the report should say." });
       return;
@@ -842,7 +849,11 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         pageOutline,
         subpageText,
         priorWeekFocus: conversationOnly || !previousWeekPage ? null : priorWeekFocus,
-        history
+        history,
+        formatSample,
+        // The panel asks for the notes before writing a report from nothing;
+        // other clients keep the old behaviour unless they ask for it.
+        askForNotes: body.askForNotes === true
       });
     } catch (error) {
       if (error instanceof AiAssistantError) {
@@ -1134,6 +1145,9 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         title: payload.title,
         blocks: payload.blocks,
         operations: previewOperations,
+        // The same draft as text, so the moderator can paste it into the editor
+        // instead of applying it.
+        markdown: blocksToMarkdown(payload.blocks),
         summary: payload.summary,
         warnings,
         pageId: target.pageId,
