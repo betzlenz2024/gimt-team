@@ -850,6 +850,16 @@ test("reading pages is not blocked for a cross-site Origin", async () => {
   assert.equal(list.statusCode, 200);
 });
 
+test("editor page routes resolve a single page id and do not confuse share links", async () => {
+  const { getEditorPageIdFromPath } = await import("../public/app/pages.js");
+  const id = "6504e0e8-d082-472c-ad25-37e70cb36cf0";
+  assert.equal(getEditorPageIdFromPath(`/pages/${id}`), id);
+  assert.equal(getEditorPageIdFromPath(`/pages/${id}/`), id);
+  assert.equal(getEditorPageIdFromPath("/?page=16ff51ddf70d6922cc1455e8b5cbb2d1"), null);
+  assert.equal(getEditorPageIdFromPath(`/pages/${id}/child`), null);
+  assert.equal(getEditorPageIdFromPath("/pages/%2Fadmin"), null);
+});
+
 // ------------------------------------------------------ shared-page render --
 
 // A stub document for the shared render, with one container that records its

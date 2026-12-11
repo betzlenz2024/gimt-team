@@ -13,7 +13,8 @@ import type { PageBlock } from "./supabase.js";
 export type BlockOperation =
   | { op: "update"; id: string; text: string; level?: 1 | 2 | 3 }
   | { op: "delete"; id: string }
-  | { op: "insert_after"; id: string; blocks: PageBlock[] };
+  | { op: "insert_after"; id: string; blocks: PageBlock[] }
+  | { op: "append_children"; id: string; blocks: PageBlock[] };
 
 export type DroppedOperation = { op: string; id: string; reason: string };
 
@@ -40,6 +41,12 @@ function applyOne(list: PageBlock[], operation: BlockOperation): boolean {
       if (block.type === "heading" && operation.level) block.level = operation.level;
       return true;
     }
+    if (operation.op === "append_children") {
+      const block = list[index];
+      if (block.type !== "toggle") return false;
+      block.children = [...(block.children ?? []), ...cloneBlocks(operation.blocks)];
+      return true;
+    }
     list.splice(index + 1, 0, ...cloneBlocks(operation.blocks));
     return true;
   }
@@ -60,8 +67,12 @@ export function applyBlockOperations(blocks: PageBlock[], operations: BlockOpera
       dropped.push({ op: operation.op, id: operation.id, reason: "empty text (use delete instead)" });
       continue;
     }
-    if (operation.op === "insert_after" && operation.blocks.length === 0) {
+    if ((operation.op === "insert_after" || operation.op === "append_children") && operation.blocks.length === 0) {
       dropped.push({ op: operation.op, id: operation.id, reason: "no blocks to insert" });
+      continue;
+    }
+    if (operation.op === "append_children" && !findBlockById(working, operation.id)) {
+      dropped.push({ op: operation.op, id: operation.id, reason: "toggle not found" });
       continue;
     }
     if (applyOne(working, operation)) {

@@ -10,7 +10,7 @@ import { defaultIssueRange, getIssueUrlParams, loadIssueReport, openIssueReport,
 import { closeMemberDetail, openMemberDetail } from "./member-detail.js";
 import { defaultMemberRange, getMemberUrlParams, initMemberProfileControls, loadMemberProfile, openMemberProfile, renderMemberProfileHeader, showMemberTabButton, updateMemberUrlParams } from "./member-profile.js";
 import { loadMembers } from "./members.js";
-import { handleSharedPopState, initPages, loadPages, openPageByToken, renderSharedPage } from "./pages.js";
+import { getEditorPageIdFromPath, handleEditorPagePopState, handleSharedPopState, initPages, loadPages, openPage, openPageByToken, renderSharedPage } from "./pages.js";
 import { initAiAssistant } from "./ai-assistant.js";
 import { loadProof } from "./proof.js";
 import { initProofReports } from "./proof-reports.js";
@@ -241,6 +241,11 @@ export async function init() {
       showMemberTabButton(false);
       switchTab("home");
     }
+    if (handleEditorPagePopState()) {
+      switchTab("pages");
+      return;
+    }
+    if (state.currentTab === "pages") switchTab("home");
   });
 
   // Ticket search filters
@@ -321,6 +326,7 @@ export async function init() {
   const initialUrl = getMemberUrlParams();
   const initialReports = new URLSearchParams(window.location.search).get("reports") === "1";
   const initialShareToken = new URLSearchParams(window.location.search).get("page");
+  const initialEditorPageId = getEditorPageIdFromPath(window.location.pathname);
   const searchParams = new URLSearchParams(window.location.search);
   const hasIssueQuery = Boolean(searchParams.get("issue") || searchParams.get("category"));
   const resolveInitialRoute = async () => {
@@ -336,6 +342,13 @@ export async function init() {
         .then(renderSharedPage)
         .catch(renderSharedPage);
       window.addEventListener("popstate", handleSharedPopState);
+    } else if (initialEditorPageId) {
+      // Private editor routes identify a page by its database id; shared pages
+      // continue to use ?page=<share token> and their public read-only view.
+      document.body.dataset.homeContinued = "true";
+      switchTab("pages");
+      await loadPages();
+      await openPage(initialEditorPageId, { history: "none" });
     } else {
       // Issue links use the canonical category list; defer only that deep link,
       // never the ordinary Home screen, until the category request completes.
