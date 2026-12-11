@@ -1521,6 +1521,41 @@ body.home-welcome-mode #last-updated {
 }
 .dark .pg-report-hint { border-color: rgb(19 78 74); background: rgb(15 42 47); }
 .pg-report-hint strong { color: var(--brand-strong); }
+.pg-report-hint p { margin: 4px 0 8px; }
+.pg-dialog {
+  width: min(560px, calc(100vw - 24px));
+  max-width: none;
+  max-height: min(90vh, 760px);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: inherit;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+}
+.pg-dialog::backdrop { background: rgba(15, 23, 42, 0.58); }
+.pg-dialog-form { display: grid; gap: 9px; padding: 20px; }
+.pg-dialog-form h2 { font-size: 19px; font-weight: 800; line-height: 1.25; }
+.pg-dialog-intro, .pg-dialog-help { color: rgb(100 116 139); font-size: 12px; line-height: 1.5; }
+.dark .pg-dialog-intro, .dark .pg-dialog-help { color: rgb(148 163 184); }
+.pg-dialog-form label { margin-top: 5px; font-size: 12px; font-weight: 700; }
+.pg-dialog-form label span { font-weight: 400; color: rgb(100 116 139); }
+.pg-dialog-form input, .pg-dialog-form select, .pg-dialog-form textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.pg-dialog-form textarea { resize: vertical; line-height: 1.5; }
+.pg-dialog-form input:focus, .pg-dialog-form select:focus, .pg-dialog-form textarea:focus { outline: 2px solid var(--brand); outline-offset: 1px; }
+.pg-dialog-status { min-height: 1.2em; color: var(--brand-strong); font-size: 12px; line-height: 1.45; }
+.pg-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .pg-node-row {
   display: flex;
   align-items: center;

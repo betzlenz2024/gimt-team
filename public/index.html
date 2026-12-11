@@ -536,10 +536,14 @@
                   <button type="button" id="pages-new-root" class="pg-btn pg-btn-primary">＋ New page</button>
                 </div>
               </div>
+              <div class="pg-report-hint">
+                <strong>Recommended: Reports → Year → Month → Week pages</strong>
+                <p>Give each week its exact title and reporting dates so reports stay easy to browse and analyze.</p>
+                <button type="button" id="pages-create-month-structure" class="pg-btn pg-btn-primary">＋ Set up month and weeks</button>
+              </div>
               <div id="pages-sidebar-tree" class="pg-sidebar-tree">
                 <p class="pg-sidebar-empty">Loading pages…</p>
               </div>
-              <p class="pg-sidebar-note pg-report-hint">Suggested report layout: <strong>Reports → Year → Month</strong>, then use <strong>Toggle heading</strong> blocks for Week 1–4 inside each monthly report.</p>
               <p class="pg-sidebar-note">Every team member can see all pages. Only the member who created a page can edit it.</p>
             </aside>
             <div id="pages-editor" class="pg-editor"></div>
@@ -550,6 +554,27 @@
         <section data-tab-panel="pages-shared" class="section-card p-4 sm:p-6">
           <div id="pages-shared"><p class="text-sm text-slate-500 dark:text-slate-400">Loading shared page…</p></div>
         </section>
+
+        <dialog id="pages-report-structure-dialog" class="pg-dialog" aria-labelledby="pages-report-structure-title">
+          <form id="pages-report-structure-form" class="pg-dialog-form">
+            <h2 id="pages-report-structure-title">Set up a monthly report</h2>
+            <p class="pg-dialog-intro">Create a Month page and its Week subpages. Existing pages are not moved or renamed. If setup is interrupted, reopen this form to add any missing weeks.</p>
+            <label for="pages-report-month-title">Month page title</label>
+            <input id="pages-report-month-title" name="monthTitle" maxlength="120" required placeholder="November 2026" />
+            <label for="pages-report-parent">Place under (optional)</label>
+            <select id="pages-report-parent" name="parentId">
+              <option value="">No parent (top level)</option>
+            </select>
+            <label for="pages-report-week-titles">Week page titles <span>(one per line)</span></label>
+            <textarea id="pages-report-week-titles" name="weekTitles" rows="5" required placeholder="Week 1: [exact dates]\nWeek 2: [exact dates]\nWeek 3: [exact dates]\nWeek 4: [exact dates]"></textarea>
+            <p class="pg-dialog-help">Enter the exact date ranges your team uses. Add as many as needed (1–6); no dates or week count are assumed.</p>
+            <p id="pages-report-structure-status" class="pg-dialog-status" role="status" aria-live="polite"></p>
+            <div class="pg-dialog-actions">
+              <button type="button" id="pages-report-structure-cancel" class="pg-btn">Cancel</button>
+              <button type="submit" id="pages-report-structure-submit" class="pg-btn pg-btn-primary">Create pages</button>
+            </div>
+          </form>
+        </dialog>
 
         <footer class="mt-10 text-center text-xs text-slate-500 dark:text-slate-400">
         Read-only public dashboard. Actions are performed in the Telegram bot.
