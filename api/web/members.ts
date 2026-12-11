@@ -38,6 +38,8 @@ import {
   normaliseHistory,
   requestAiDraft,
   isConversationalInstruction,
+  isInformationalQuestion,
+  extractWeeklyFocus,
   monthNameOfTitle,
   parseReportPeriod,
   findPreviousReportPageId,
@@ -720,7 +722,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // "Good evening" after a report is a greeting, not a second report. The
     // model is told so, and whatever it sends back is dropped below: a chat turn
     // must never write, whatever the model decides.
-    const conversationOnly = isConversationalInstruction(instruction);
+    const conversationOnly = isConversationalInstruction(instruction) || isInformationalQuestion(instruction);
 
     // The report written before this one is the shape to copy: how deep each
     // section goes, how the metrics were defined last time, what the previous
@@ -751,8 +753,15 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     // page. The model only had the tree, so it answered yes from the title and
     // then wrote a thin report from nothing. Put the page it names in front of
     // it, as a read-only reference.
-    let readPage = shapePage;
-    if (!readPage && /\b(?:did you|do you|have you|nabasa|binasa|read)\b/i.test(instruction)) {
+    let readPage = conversationOnly ? null : shapePage;
+    if (conversationOnly && /\b(?:did you|do you|have you|can you|read|nabasa|binasa|basahin|mababasa|makikita)\b/i.test(instruction)) {
+      const named = findPageNamedIn(instruction, owned);
+      if (named && named.id !== page?.id) {
+        readPage = await getPageById(db, named.id);
+        if (readPage) referencePath = pathOf(readPage.id);
+      }
+    }
+    if (!conversationOnly && !readPage && /\b(?:did you|do you|have you|can you|read|nabasa|binasa|basahin|mababasa|makikita)\b/i.test(instruction)) {
       const named = findPageNamedIn(instruction, owned);
       if (named && named.id !== page?.id) {
         readPage = await getPageById(db, named.id);
@@ -778,6 +787,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         conversationOnly,
         pageOutline,
         subpageText,
+        priorWeekFocus: conversationOnly || !previousReportPage ? null : extractWeeklyFocus(previousReportPage.content),
         history
       });
     } catch (error) {
@@ -794,7 +804,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         blocks: [],
         operations: [],
         questions: [],
-        reply: payload.reply || "Good evening! Tell me the week and the numbers, and I will draft the report."
+        reply: payload.reply || "Sure. Ask me about a page or tell me what report you would like drafted."
       };
     }
 
@@ -836,7 +846,10 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
           pinnedPath,
           referencePage: page,
           referencePath,
+          exampleReport: conversationOnly || readPage ? null : REPORT_EXAMPLE,
+          conversationOnly,
           subpageText: targetSubpages,
+          priorWeekFocus: conversationOnly || !previousReportPage ? null : extractWeeklyFocus(previousReportPage.content),
           history
         });
         subpageText = targetSubpages;
@@ -1021,7 +1034,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
     sendJson(response, 200, {
       ok: true,
       needsInput: false,
-      reply: payload.reply,
+      reply: applied ? payload.reply : "Draft prepared for your review. Nothing has been applied yet.",
       applied: applied !== null,
       page: applied ? applied.body.page : null,
       draft: {

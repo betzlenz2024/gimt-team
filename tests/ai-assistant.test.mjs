@@ -284,6 +284,7 @@ test("a draft is stored server-side and applied by id only", async () => {
   const draft = drafted.json().draft;
   assert.ok(draft.id);
   assert.equal(drafted.json().applied, false, "content would be replaced, so it waits");
+  assert.equal(drafted.json().reply, "Draft prepared for your review. Nothing has been applied yet.");
   assert.equal(store.ai_drafts.length, 1);
   assert.equal(store.ai_drafts[0].member_id, "betz");
 
@@ -1907,13 +1908,13 @@ note: dont forget the next week focus, and this week focusd was mentioned last w
       { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
       { type: "heading", level: 2, text: "November Week 4 (November 24–30, 2026)" },
       { type: "heading", level: 3, text: "1. Moderation & Community Health" },
-      ...bullets(["Handled 40 support ticket conversations across the week."]),
+      ...bullets(["Handled 40 support ticket conversations across the week.", "Reference: [GIMT support activity](https://gimtteam.vercel.app/?member=betz&from=2026-11-23&to=2026-11-30)"]),
       { type: "heading", level: 3, text: "2. User Support & Onboarding" },
-      ...bullets(["**Completed sign-ups:** 306", "**KwentoFi-verified claimers:** 7", "**Overall KwentoFi claimers:** 678"]),
+      ...bullets(["**Completed sign-ups:** 306", "**KwentoFi-verified claimers:** 7", "**Overall KwentoFi claimers:** 678", "Contributors: Betz and Omar; Betz Lenz is a KwentoFi builder and contributor."]),
       { type: "heading", level: 3, text: "3. Recurring Issues & Technical Follow-ups" },
       ...bullets(["2 reported bugs on banned wallets in the faucet contract are still waiting for a reply from the team."]),
       { type: "heading", level: 3, text: "4. Community & Ecosystem Support" },
-      ...bullets(["49 total participants and disbursements from the community treasury vault, November 15 to 21."]),
+      ...bullets(["49 total participants and disbursements from the community treasury vault, November 15 to 21. Reference: [Community vault withdrawals](https://kwentofi.live/community-vault/withdrawals?start_date=2026-11-15&end_date=2026-11-21). Community Cards contract: [CeloScan](https://celoscan.io/address/0x4C0D1F17E83776Aa696848B870444e54Ec3A2203)."]),
       { type: "heading", level: 3, text: "5. Metrics, Figures & Evidence" },
       {
         type: "table",
@@ -1931,7 +1932,7 @@ note: dont forget the next week focus, and this week focusd was mentioned last w
       },
       ...bullets(["**Metric Definitions** — verified wallets: wallets confirmed through the reference page."]),
       { type: "heading", level: 3, text: "6. Key Outcomes" },
-      ...bullets(["The community card ledger kept treasury balances out of admin hands."]),
+      ...bullets(["The community treasury vault supports Daily Quiz earnings and community engagement. Community Cards act as a ledger that administrators cannot edit, helping prevent manipulation of community earnings balances.", "The new Daily task feature promotes community engagement and financial inclusion on social media such as Twitter."]),
       { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
       ...bullets(["1. Follow up on the banned wallet bug reports.", "2. Promote the new Daily task feature."]),
       { type: "heading", level: 3, text: "8. Challenges Encountered" },
@@ -1958,6 +1959,15 @@ note: dont forget the next week focus, and this week focusd was mentioned last w
   assert.ok(november, "November 2026 was created");
   assert.ok(week4, "Week 4 was created");
   assert.equal(week4.parent_id, november.id);
+
+  const reportText = JSON.stringify(week4.content);
+  for (const fact of [
+    "40", "2,099", "45", "306", "7", "678", "6,710", "49",
+    "Betz", "Omar", "Betz Lenz", "Daily Quiz", "Daily task",
+    "https://gimtteam.vercel.app/?member=betz&from=2026-11-23&to=2026-11-30",
+    "https://kwentofi.live/community-vault/withdrawals?start_date=2026-11-15&end_date=2026-11-21",
+    "https://celoscan.io/address/0x4C0D1F17E83776Aa696848B870444e54Ec3A2203"
+  ]) assert.ok(reportText.includes(fact), `the report retains ${fact}`);
 
   const headings = week4.content.filter((block) => block.type === "heading").map((block) => block.text);
   assert.equal(headings.length, 12, "title, period line and ten sections");
@@ -2100,7 +2110,9 @@ test("last week's report is put in front of the model, and is not copied", async
   await createPage(cookie, "Week 3: November 15–21", [
     { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
     { type: "heading", level: 3, text: "5. Metrics, Figures & Evidence" },
-    { type: "paragraph", text: "Total confirmed G$ claims: 6,710, carried from the ledger." }
+    { type: "paragraph", text: "Total confirmed G$ claims: 6,710, carried from the ledger." },
+    { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
+    { type: "paragraph", text: "1. Follow up on the two faucet contract banned-wallet reports until the team responds." }
   ], november);
 
   nextModelReply = {
@@ -2120,6 +2132,9 @@ test("last week's report is put in front of the model, and is not copied", async
   assert.match(lastModelPrompt, /Reference report \(read-only — match its depth/);
   assert.match(lastModelPrompt, /Week 3: November 15–21/, "the previous report is named");
   assert.match(lastModelPrompt, /carried from the ledger/, "and its text is shown");
+  assert.match(lastModelPrompt, /Previous week's Next Week Focus Areas/);
+  assert.match(lastModelPrompt, /Follow up on the two faucet contract banned-wallet reports/);
+  assert.match(lastSystemPrompt, /do not claim a planned task was completed without evidence/);
   assert.equal(drafted.json().draft.referencePath, "November 2026 / Week 3: November 15–21");
 
   // Rule 22: the figures of the reference are not the figures of the new report.
@@ -2206,7 +2221,7 @@ test("the house example is the ten-section report, not a summary of it", async (
 
 
 test("a greeting is recognised, a real request is not", async () => {
-  const { isConversationalInstruction } = await import("../.test-build/src/lib/ai-assistant.js");
+  const { isConversationalInstruction, isInformationalQuestion } = await import("../.test-build/src/lib/ai-assistant.js");
   for (const text of ["good evening", "Good evening!", "hi", "hello", "salamat", "thanks po", "ok", "sige", "noted", "kamusta"]) {
     assert.equal(isConversationalInstruction(text), true, `${text} is a greeting`);
   }
@@ -2219,6 +2234,12 @@ test("a greeting is recognised, a real request is not", async () => {
     "good evening, 2099 wallets verified"
   ]) {
     assert.equal(isConversationalInstruction(text), false, `${text} is a request`);
+  }
+  for (const text of ["Can you read November Week 4?", "Kaya mo bang basahin ang November Week 4?", "anong nangyari sa november 2026?"]) {
+    assert.equal(isInformationalQuestion(text), true, `${text} is informational only`);
+  }
+  for (const text of ["Can you make my report week 4 of november?", "Please revise my report week 4.", "Gawa mo report week 1 of december"]) {
+    assert.equal(isInformationalQuestion(text), false, `${text} asks for content`);
   }
 });
 
@@ -2246,6 +2267,31 @@ test("a greeting after a report writes nothing, even when the model sends a repo
 
   const after = (await call(`${PAGES}&action=list`, { cookie })).json().pages.length;
   assert.equal(after, before, "no page is created");
+});
+
+test("a page-reading question never creates a report draft", async () => {
+  reset();
+  const cookie = await sessionCookie("betz", "Betz");
+  await createPage(cookie, "November Week 4: November 24–30", [
+    { type: "paragraph", text: "Handled 40 support ticket conversations; two faucet bugs remain unresolved." }
+  ]);
+  nextModelReply = { ...REPORT_REPLY, mode: "create", targetPath: ["November 2026", "Week 4: November 24–30"] };
+  const before = (await call(`${PAGES}&action=list`, { cookie })).json().pages.length;
+
+  const answered = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "Can you read November Week 4?" }
+  });
+
+  assert.equal(answered.statusCode, 200);
+  assert.equal(answered.json().needsInput, false);
+  assert.equal(answered.json().draft, undefined);
+  assert.ok(answered.json().reply);
+  assert.match(lastModelPrompt, /This turn is conversation only/);
+  assert.match(lastModelPrompt, /Handled 40 support ticket conversations/);
+  assert.equal(store.ai_drafts, undefined, "no draft row is created");
+  assert.equal((await call(`${PAGES}&action=list`, { cookie })).json().pages.length, before, "no page is created");
 });
 
 test("the same words with a report request still write", async () => {
@@ -2474,7 +2520,7 @@ test("a report that stops at section five is asked for the rest", async () => {
       { type: "heading", level: 2, text: "November Week 4" },
       ...[1, 2, 3, 4, 5].flatMap((number) => [
         { type: "heading", level: 3, text: `${number}. Section ${number}` },
-        { type: "paragraph", text: `Prose for section ${number}.` }
+        { type: "paragraph", text: `This section describes the work recorded in the source notes, how the team handled it during the reporting period, and any relevant follow-up still underway for section ${number}.` }
       ])
     ]
   };
@@ -2483,7 +2529,7 @@ test("a report that stops at section five is asked for the rest", async () => {
     summary: "",
     blocks: [6, 7, 8, 9, 10].flatMap((number) => [
       { type: "heading", level: 3, text: `${number}. Section ${number}` },
-      { type: "paragraph", text: `Prose for section ${number}.` }
+      { type: "paragraph", text: `This section describes the work recorded in the source notes, how the team handled it during the reporting period, and any relevant follow-up still underway for section ${number}.` }
     ])
   };
 
@@ -2512,7 +2558,47 @@ test("a report that stops at section five is asked for the rest", async () => {
   assert.deepEqual(headings, ["1. Section 1", "2. Section 2", "3. Section 3", "4. Section 4", "5. Section 5", "6. Section 6", "7. Section 7", "8. Section 8", "9. Section 9", "10. Section 10"]);
   assert.equal(prompts.length, 2, "one call to write, one to continue");
   assert.match(prompts[1], /Sections already written: 1, 2, 3, 4, 5/);
-  assert.match(prompts[1], /Write only sections 6, 7, 8, 9, 10/);
+  assert.match(prompts[1], /add missing sections 6, 7, 8, 9, 10/);
+});
+
+test("a present but underdeveloped section is rewritten without duplication", async () => {
+  const names = ["Moderation & Community Health", "User Support & Onboarding", "Recurring Issues & Technical Follow-ups", "Community & Ecosystem Support", "Metrics, Figures & Evidence", "Key Outcomes", "Next Week Focus Areas", "Challenges Encountered", "Additional Notes & Recommendations", "Overall Contribution"];
+  const detailed = "The notes describe the specific work completed during this reporting period and explain how it supported community members. They also clarify any relevant follow-up, while avoiding claims or facts that were not supplied by the moderator.";
+  const original = {
+    mode: "create", targetPageId: null, newPageParentId: null, title: "Week 4", summary: "", questions: [], operations: [],
+    blocks: [
+      { type: "heading", level: 1, text: "Weekly report" },
+      ...names.flatMap((name, index) => [
+        { type: "heading", level: 3, text: `${index + 1}. ${name}` },
+        { type: "paragraph", text: index === 0 ? "Handled tickets." : detailed }
+      ])
+    ]
+  };
+  const replacement = {
+    ...original,
+    blocks: [
+      { type: "heading", level: 3, text: "1. Moderation & Community Health" },
+      { type: "paragraph", text: "Handled 40 support-ticket conversations, providing community members with timely guidance and follow-up. This work helped resolve routine questions and maintain a responsive moderation channel throughout the reporting period." }
+    ]
+  };
+  const replies = [original, replacement];
+  const prompts = [];
+  globalThis.fetch = async (_url, init) => {
+    prompts.push(JSON.parse(init.body).messages[1].content);
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(replies.shift()) }, finish_reason: "stop" }] }) };
+  };
+  process.env.OPENAI_API_KEY = "test-key";
+  const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+  const payload = await requestAiDraft({ instruction: "Revise my weekly report week 4 of november. Handled 40 support tickets.", page: null, candidates: [], openPageId: null });
+
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /Sections present but too brief to be useful: 1/);
+  assert.match(prompts[1], /replacement versions of sections 1/);
+  const headings = payload.blocks.filter((block) => block.type === "heading" && block.level === 3);
+  assert.equal(headings.length, 10, "the original report's section headings remain exactly once");
+  const sectionOneIndex = payload.blocks.findIndex((block) => block.type === "heading" && block.level === 3 && block.text.startsWith("1."));
+  assert.equal(payload.blocks[sectionOneIndex + 1].text, replacement.blocks[1].text, "the old short body was replaced");
+  assert.equal(payload.blocks.filter((block) => block.type === "paragraph" && block.text === "Handled tickets.").length, 0);
 });
 
 test("a short note is not continued", async () => {

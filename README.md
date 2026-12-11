@@ -515,7 +515,16 @@ Three rules keep the result from coming out thin:
 |---|---|
 | Every link in the instruction appears as `[text](url)` in its section | The support, vault and contract links silently dropped |
 | Section 5 holds the metrics table and a "Metric Definitions" list | Numbers scattered into sections 1–4 |
-| Sections 1–4 are prose about the work done | A one-sentence section standing in for a paragraph |
+| Each section develops supplied facts with relevant explanation | A report with ten headings but only a sentence or fragment under each |
+| Previous week's Section 7 is supplied as continuity context | Ignoring earlier priorities or claiming a plan was completed without evidence |
+| Informational questions are answered without proposing content | "Can you read November Week 4?" unexpectedly creating a report |
+
+After generation, the server checks for sections that are present but very short,
+as well as sections that are missing. It asks the model to replace only those
+sections, then merges them without duplicating headings. Explicit no-activity
+statements are kept concise rather than padded. A pending preview is described
+as a draft until the moderator applies it; the UI separately marks applied
+drafts as applied.
 
 A page the moderator opened and named explicitly still wins over the previous
 report: that choice is deliberate.
@@ -545,7 +554,8 @@ model. Update that file when the house style changes.
 Rule 23 is what makes the depth possible at all: general elaboration is allowed
 (what a moderator does with a support ticket, what a vault or ledger is for,
 what is still pending), as long as no number, name, date, link or outcome is
-invented.
+invented. Rule 24 carries forward the previous week's planned focus only as
+context; a task is described as completed only when this week's notes support it.
 
 ### How long a report takes
 

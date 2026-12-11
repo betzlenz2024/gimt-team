@@ -218,6 +218,7 @@ export function buildAiSystemPrompt(): string {
     '21. Every link in the instruction must appear in the report as [text](url), in the section it belongs to: a support, dashboard or report link under section 1, a vault, contract or explorer link under section 4. Never drop a link, never shorten a url and never invent one.',
     '22. A reference report or the house example is the shape to match: the same sections, the same depth (a section that fills three sentences there does not drop to one here) and the same definitions for the same metrics. Their figures, names, dates and links are not yours — only what the instruction states goes into the new report.',
     '23. When the instruction asks for a report or a page and is thin, general elaboration is allowed and expected: what a moderator does with a support ticket, what a vault or a ledger is for, what is still pending, why a figure matters. Write it in general terms. Never add a number, a name, a date, a link or an outcome the instruction does not state. This rule never turns a greeting into a report: a "good evening" or a "thanks" is answered in "reply" and nothing is written.',
+    '24. For a weekly report, use the previous report’s section 7 (when supplied) as continuity context. Relate this week’s notes to those priorities only where the notes support it; do not claim a planned task was completed without evidence. If its status is not stated, label it as still pending, ongoing, or not confirmed rather than completed.',
   ].join("\n");
 }
 
@@ -324,6 +325,18 @@ export function isConversationalInstruction(instruction: string): boolean {
     return false;
   }
   return CONVERSATIONAL_PATTERN.test(text);
+}
+
+/** Questions about reading or understanding a page are chat, not report requests. */
+export function isInformationalQuestion(instruction: string): boolean {
+  const text = instruction.trim();
+  const signalText = text.replace(/https?:\/\/\S+/gi, "");
+  if (!text || /\b(?:write|create|make|draft|revise|edit|update|generate|prepare|gawa|gumawa|isulat|ayusin|ilagay|kopyahin|duplicate)\b/i.test(text)
+    || /^do\s+(?:(?:my|the|a|this)\s+)?(?:weekly\s+)?report\b/i.test(text)) {
+    return false;
+  }
+  return /\?|^(?:can|could|would|will|do|did|have|has|is|are|what|which|where|when|why|how|who|pwede|puwede|maaari|kaya|nabasa|mababasa|nakikita|ano|alin|saan|paano)\b/i.test(signalText)
+    || /\b(?:can you read|read this page|mababasa mo|basahin mo|kaya mo bang basahin|pwede mo bang basahin)\b/i.test(text);
 }
 
 /**
@@ -608,6 +621,27 @@ export function subpageContextText(parentTitle: string, subpages: AiSubpage[]): 
   return lines.join("\n");
 }
 
+/** Extract last week's numbered section 7 so this week's report can acknowledge continuity. */
+export function extractWeeklyFocus(blocks: PageBlock[]): string {
+  const lines: string[] = [];
+  let inFocus = false;
+  const walk = (items: PageBlock[]) => {
+    for (const block of items ?? []) {
+      if (block.type === "heading" && block.level === 3) {
+        const number = Number(/^\s*(\d{1,2})[.)]\s*/.exec(block.text ?? "")?.[1] ?? 0);
+        if (number > 0) inFocus = number === 7;
+      }
+      if (inFocus) {
+        if (block.type === "table" && block.table) lines.push(...block.table.rows.map((row) => row.join(" | ")));
+        else if (block.type !== "heading" && block.text?.trim()) lines.push(block.text.trim());
+      }
+      if (block.children?.length) walk(block.children);
+    }
+  };
+  walk(blocks);
+  return lines.join("\n").slice(0, 3000);
+}
+
 /** The page's blocks with their ids, so the model can address a line to edit. */
 export function pageBlockOutline(page: Page | null): string {
   if (!page || page.content.length === 0) return "";
@@ -645,6 +679,7 @@ export function buildAiUserPrompt(input: {
   referencePath?: string | null;
   /** The house example, when there is no earlier report page to copy. */
   exampleReport?: string | null;
+  priorWeekFocus?: string | null;
   /** A greeting or a thank you: answer in "reply", write nothing. */
   conversationOnly?: boolean;
   pageOutline?: string | null;
@@ -668,6 +703,10 @@ export function buildAiUserPrompt(input: {
   const referenceOutline = input.referencePage ? pageBlockOutline(input.referencePage) : "";
   const reference = referenceOutline
     ? `Reference report (read-only — match its depth and section detail, never its figures): ${input.referencePath ?? input.referencePage?.title ?? ""}\n${referenceOutline}`
+    : "";
+
+  const priorWeekFocus = input.priorWeekFocus?.trim()
+    ? `Previous week's Next Week Focus Areas (continuity context only; the current instruction determines what was actually done):\n${input.priorWeekFocus.trim()}`
     : "";
 
   const conversation = input.conversationOnly
@@ -721,8 +760,10 @@ export function buildAiUserPrompt(input: {
           "- ten numbered level-3 sections, 1 to 10, in the order the rules list them — count them",
           "- section 5 holds the metrics table, then a Metric Definitions list, one line per metric, no numbers",
           "- section 7 is a numbered list of next-week focus",
-          "- two to four sentences per section, prose in sections 1 to 4, no figures there",
-          "- a section with nothing to report gets one sentence saying so",
+          "- develop each section with source-backed explanation and relevant details from the instruction; generally use two to four sentences where the notes support it",
+          "- connect related facts into clear prose and bullets; do not repeat the same metric in sections 1 to 4",
+          "- a section with genuinely nothing to report gets one concise sentence, not filler",
+          "- carry forward previous-week focus only as pending/ongoing unless this week's notes confirm completion",
           "- write all ten even when a figure is missing: say it is to be confirmed in that section, and ask a question only when the report cannot be written at all"
         ].join("\n");
 
@@ -746,6 +787,8 @@ export function buildAiUserPrompt(input: {
     subpages,
     "",
     reference,
+    "",
+    priorWeekFocus,
     "",
     example,
     "",
@@ -1166,6 +1209,7 @@ export interface AiDraftInput {
   conversationOnly?: boolean;
   pageOutline?: string | null;
   subpageText?: string | null;
+  priorWeekFocus?: string | null;
   history?: AiChatMessage[];
 }
 
@@ -1248,6 +1292,59 @@ function sectionsWritten(blocks: PageBlock[]): number[] {
     .filter((value) => value > 0);
 }
 
+function sectionGroups(blocks: PageBlock[]): Map<number, PageBlock[]> {
+  const groups = new Map<number, PageBlock[]>();
+  let current = 0;
+  for (const block of blocks) {
+    if (block.type === "heading" && block.level === 3) {
+      const number = Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0);
+      if (number > 0) {
+        current = number;
+        if (!groups.has(number)) groups.set(number, []);
+      }
+    }
+    if (current > 0) groups.get(current)!.push(block);
+  }
+  return groups;
+}
+
+function sectionWordCount(blocks: PageBlock[]): number {
+  const text: string[] = [];
+  blockTextForNumbers(blocks.filter((block) => !(block.type === "heading" && block.level === 3)), text);
+  return text.join(" ").replace(/https?:\/\/\S+/g, " ").match(/[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+}
+
+function sectionsNeedingDetail(blocks: PageBlock[]): number[] {
+  return [...sectionGroups(blocks).entries()]
+    .filter(([, section]) => {
+      const bodyBlocks = section.filter((block) => !(block.type === "heading" && block.level === 3));
+      const text: string[] = [];
+      blockTextForNumbers(bodyBlocks, text);
+      const body = text.join(" ").toLowerCase();
+      // Do not pad sections that explicitly say there was nothing to report.
+      if (/\b(?:nothing to report|no (?:new |other |additional |major |further )?(?:issues?|challenges?|updates?|activities?|changes?|items?|work|concerns?)(?:\s+(?:were|was|reported|identified|noted|to report))?|none reported|not mentioned)\b/i.test(body)) return false;
+      return sectionWordCount(section) < 18;
+    })
+    .map(([number]) => number);
+}
+
+function mergeSectionContinuation(original: PageBlock[], continuation: PageBlock[], requested: number[]): PageBlock[] {
+  const base = splitMergedHeadings(original);
+  const next = splitMergedHeadings(continuation);
+  const groups = sectionGroups(base);
+  const replacements = sectionGroups(next);
+  for (const number of requested) {
+    const replacement = replacements.get(number);
+    if (replacement?.length) groups.set(number, replacement);
+  }
+  const firstSection = base.findIndex((block) => block.type === "heading" && block.level === 3 && Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0) > 0);
+  const prefix = firstSection < 0 ? base : base.slice(0, firstSection);
+  return orderSections([
+    ...prefix,
+    ...[...groups.keys()].sort((a, b) => a - b).flatMap((number) => groups.get(number) ?? [])
+  ]);
+}
+
 async function requestOnce(input: AiDraftInput, extra: string): Promise<AiDraftPayload> {
   const apiKey = getAiApiKey();
   if (!apiKey) throw new AiAssistantError("The report assistant is not configured.");
@@ -1324,37 +1421,36 @@ export async function requestAiDraft(input: AiDraftInput): Promise<AiDraftPayloa
   const payload = await requestOnce(input, "");
   if (input.conversationOnly || payload.blocks.length === 0 || payload.questions.length > 0) return payload;
   if (wantsMonthlySummary(input.instruction)) return payload;
+  const weeklyRequest = parseReportPeriod(input.instruction).weekNumber !== null || /\bweekly\b/i.test(input.instruction);
+  if (!weeklyRequest) return payload;
 
   for (let round = 0; round < 2; round += 1) {
     const written = sectionsWritten(payload.blocks);
-    // Only a draft that has started the numbered template is continued: a short
-    // note or a patch is a complete answer in its own right.
     if (written.length === 0) break;
     const missing = Array.from({ length: WEEKLY_SECTION_COUNT }, (_, index) => index + 1)
       .filter((number) => !written.includes(number));
-    if (missing.length === 0) break;
+    const underdeveloped = wantsCopy(input.instruction) ? [] : sectionsNeedingDetail(payload.blocks);
+    const requested = [...new Set([...missing, ...underdeveloped])].sort((a, b) => a - b);
+    if (requested.length === 0) break;
 
     const done = written.length > 0 ? `Sections already written: ${written.join(", ")}.` : "";
+    const weak = underdeveloped.length ? `Sections present but too brief to be useful: ${underdeveloped.join(", ")}.` : "";
     const extra = wantsCopy(input.instruction)
       ? [
           `Continue the same copy. ${done}`,
-          `Copy sections ${missing.join(", ")} from the reference exactly as they are written there: the same headings, the same sentences, the same figures.`,
+          `Copy sections ${requested.join(", ")} from the reference exactly as they are written there: the same headings, the same sentences, the same figures.`,
           "Change nothing and add nothing that the reference does not have."
         ].join("\n")
       : [
-          `Continue the same report. ${done}`,
-          `Write only sections ${missing.join(", ")} now, in the same JSON shape, starting with the heading "${missing[0]}. " and the section title the rules give it.`,
-          "Do not repeat a section that is already written, do not restate the metrics table, keep the same voice."
+          `Continue the same report. ${done} ${weak}`,
+          `Write complete replacement versions of sections ${underdeveloped.join(", ") || "(none)"} and add missing sections ${missing.join(", ") || "(none)"}. Only output the numbered sections ${requested.join(", ")}, each with its heading and full body.`,
+          "For replacements, use all relevant facts already in the instruction and preserve every supplied name, date, figure and link. Expand only with source-grounded explanation; do not invent detail or repeat sections that are not listed. Keep the report's existing target and mode."
         ].join("\n");
 
     const rest = await requestOnce(input, extra);
-    const fresh = rest.blocks.filter((block) => {
-      if (block.type !== "heading" || block.level !== 3) return true;
-      const number = Number(SECTION_NUMBER.exec(block.text ?? "")?.[1] ?? 0);
-      return number > 0 && !written.includes(number);
-    });
-    if (fresh.length === 0) break;
-    payload.blocks.push(...fresh);
+    const returned = sectionGroups(splitMergedHeadings(rest.blocks));
+    if (!requested.some((number) => returned.has(number))) break;
+    payload.blocks = mergeSectionContinuation(payload.blocks, rest.blocks, requested);
     if (rest.summary && !payload.summary) payload.summary = rest.summary;
   }
 
