@@ -45,6 +45,8 @@ export class AiAssistantError extends Error {}
 /** Drafts are single-use and short-lived: a stale preview must not be applied. */
 export const AI_DRAFT_TTL_SECONDS = 3600;
 export const AI_MAX_INSTRUCTION_LENGTH = 12000;
+/** A pasted report is longer than notes: a full weekly report is about 13,000 characters. */
+export const AI_MAX_FORMAT_SAMPLE_LENGTH = 24000;
 // Twenty turns, because an old draft now arrives as its shape (a title, its
 // headings and its table) rather than as sixty thousand characters of prose.
 export const AI_MAX_HISTORY_MESSAGES = 20;
@@ -1394,17 +1396,36 @@ const MONTH_WORD = /\b(?:january|february|march|april|may|june|july|august|septe
  */
 export function splitFormatSample(text: string): { notes: string; sample: string } {
   const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^#\s+\S/.test(line));
-  if (start < 0) return { notes: text, sample: "" };
-  const headings = lines.slice(start).filter((line) => /^#{2,4}\s+\S/.test(line)).length;
+  // "… tulad nito " # Betz Lenz …" is how a report is pasted from a chat: the
+  // opening quote and the first heading share a line with the request, so the
+  // split has to happen inside that line.
+  let startLine = -1;
+  let startColumn = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    const quoted = lines[index].match(/["'“”«»]\s*#{1,2}\s+\S/);
+    if (quoted?.index !== undefined) {
+      startLine = index;
+      startColumn = quoted.index + quoted[0].indexOf("#");
+      break;
+    }
+    if (/^\s*#{1,2}\s+\S/.test(lines[index])) {
+      startLine = index;
+      startColumn = lines[index].indexOf("#");
+      break;
+    }
+  }
+  if (startLine < 0) return { notes: text, sample: "" };
+  const headings = lines.slice(startLine).filter((line) => /^\s*#{2,4}\s+\S/.test(line)).length;
   if (headings < 3) return { notes: text, sample: "" };
   // The notes usually follow the sample, sometimes with the request in front.
   // The request line is the boundary; without one the sample runs to the end.
-  const request = lines.findIndex((line, index) => index > start && REPORT_REQUEST.test(line));
-  const end = request > start ? request : lines.length;
+  const request = lines.findIndex((line, index) => index > startLine && REPORT_REQUEST.test(line));
+  const end = request > startLine ? request : lines.length;
   return {
-    notes: [...lines.slice(0, start), ...lines.slice(end)].join("\n").trim(),
-    sample: lines.slice(start, end).join("\n").trim()
+    notes: [...lines.slice(0, startLine), lines[startLine].slice(0, startColumn), ...lines.slice(end)]
+      .join("\n")
+      .trim(),
+    sample: [lines[startLine].slice(startColumn), ...lines.slice(startLine + 1, end)].join("\n").trim()
   };
 }
 
@@ -1671,7 +1692,9 @@ function headingText(blocks: PageBlock[], into: string[] = []): string[] {
  */
 export async function requestAiDraft(input: AiDraftInput): Promise<AiDraftPayload> {
   if (input.askForNotes && asksForReportWithoutNotes(input.instruction)) {
-    const question = "Paste your notes for this period — the figures, the links and what happened — and I will write the report. If there are none, say \"general\" and I will write it from the dashboard figures.";
+    const question = input.formatSample
+      ? "I have the format. Which month and week is this report for, and what are the notes — the figures, the links and what happened? If there are no notes, say \"general\" and I will write it from the dashboard figures."
+      : "Paste your notes for this period — the figures, the links and what happened — and I will write the report. If there are none, say \"general\" and I will write it from the dashboard figures.";
     return {
       mode: "create", targetPageId: null, newPageParentId: null, targetToggleId: null, targetPath: [],
       title: null, blocks: [], operations: [], summary: "", questions: [question], reply: question
