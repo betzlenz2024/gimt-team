@@ -576,7 +576,7 @@ test("append keeps the existing blocks and replace drops them", async () => {
   assert.doesNotMatch(JSON.stringify(store.pages[0].content), /KEEP ME/);
 });
 
-test("a new page is created under a named parent and saved at once", async () => {
+test("a new page is created under a named parent when Proceed is pressed", async () => {
   reset();
   const cookie = await sessionCookie("betz", "Betz");
   const parentId = await createPage(cookie, "Monthly reports", [{ type: "paragraph", text: "index" }]);
@@ -592,12 +592,20 @@ test("a new page is created under a named parent and saved at once", async () =>
   assert.equal(drafted.json().draft.parentId, parentId);
   assert.equal(drafted.json().draft.parentPath, "Monthly reports");
 
-  // A brand new page cannot lose anything, so it is written without Proceed.
-  assert.equal(drafted.json().applied, true);
+  // Nothing is written until Proceed, not even a brand new page.
+  assert.equal(drafted.json().applied, false);
+  assert.equal(
+    store.pages.some((page) => page.title === "Week 4 of November"),
+    false,
+    "no page exists before the moderator presses Proceed"
+  );
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: drafted.json().draft.id } });
+  assert.equal(applied.statusCode, 201);
   const created = store.pages.find((page) => page.title === "Week 4 of November");
-  assert.ok(created, "the page exists without a second call");
+  assert.ok(created, "the page exists after Proceed");
   assert.equal(created.parent_id, parentId);
-  assert.equal(drafted.json().page.id, created.id);
+  assert.equal(applied.json().page.id, created.id);
 
   const again = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: drafted.json().draft.id } });
   assert.equal(again.statusCode, 409, "nothing left to apply twice");
@@ -1577,16 +1585,19 @@ test("a monthly summary is written from the weeks, not from their block counts",
   // A figure taken from a week is sourced, so it is not flagged.
   assert.deepEqual(drafted.json().draft.warnings, []);
 
-  // The summary becomes a page under the month, not a rewrite of it — and a new
-  // page cannot lose anything, so it is already written.
+  // The summary becomes a page under the month, not a rewrite of it — and it
+  // waits for Proceed like every other draft.
   const draft = drafted.json().draft;
   assert.equal(draft.mode, "create");
   assert.equal(draft.parentId, december);
   assert.equal(draft.title, "December 2026 Summary");
-  assert.equal(drafted.json().applied, true);
+  assert.equal(drafted.json().applied, false);
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: draft.id } });
+  assert.equal(applied.statusCode, 201);
 
   const summary = store.pages.find((page) => page.title === "December 2026 Summary");
-  assert.ok(summary, "the summary page exists");
+  assert.ok(summary, "the summary page exists after Proceed");
   assert.equal(summary.parent_id, december);
   assert.equal(store.pages.find((page) => page.id === december).content.length, 0, "the month page is untouched");
 });
@@ -1814,7 +1825,11 @@ test("a named month and week that do not exist are created and saved", async () 
   });
   assert.equal(drafted.statusCode, 200);
   assert.deepEqual(drafted.json().draft.pathTitles, ["December 2026", "Week 1: December 1–7"]);
-  assert.equal(drafted.json().applied, true, "nothing can be lost, so it is written");
+  assert.equal(drafted.json().applied, false, "the report waits for Proceed");
+  assert.equal(store.pages.some((page) => page.title === "December 2026"), false, "nothing exists yet");
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: drafted.json().draft.id } });
+  assert.equal(applied.statusCode, 201);
 
   const month = store.pages.find((page) => page.title === "December 2026");
   const week = store.pages.find((page) => page.title === "Week 1: December 1–7");
@@ -1847,6 +1862,10 @@ test("a week that already exists is reused, not created twice", async () => {
   assert.deepEqual(drafted.json().draft.pathTitles, [], "nothing had to be created");
   assert.equal(store.pages.filter((page) => page.title === "December 2026").length, 1);
   assert.equal(store.pages.filter((page) => page.title === "Week 1: December 1–7").length, 1);
+  assert.equal(drafted.json().applied, false, "the empty week still waits for Proceed");
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: drafted.json().draft.id } });
+  assert.equal(applied.statusCode, 200);
   assert.match(JSON.stringify(store.pages.find((page) => page.id === week1).content), /Handled 40 support ticket conversations/);
 });
 
@@ -1972,7 +1991,9 @@ test("a report is logged as two rows that PostgREST accepts", async () => {
     "both rows carry the same columns, or PostgREST answers PGRST102"
   );
   assert.match(logged[1].content, /Handled 40 support ticket conversations/);
-  assert.equal(logged[1].page_id, drafted.json().page.id);
+  // The page does not exist until Proceed, so the log keeps the draft id only.
+  assert.equal(logged[1].page_id, null);
+  assert.ok(logged[1].draft_id);
 });
 
 test("a failing log does not throw the report away", async () => {
@@ -1996,8 +2017,8 @@ test("a failing log does not throw the report away", async () => {
       body: { instruction: "Please do my report week 1 of december. Handled 40 support tickets." }
     });
     assert.equal(drafted.statusCode, 200);
-    assert.equal(drafted.json().applied, true);
-    assert.ok(store.pages.find((page) => page.title === "Week 1: December 1–7"), "the report was still written");
+    assert.equal(drafted.json().applied, false);
+    assert.ok(drafted.json().draft.id, "the report is still in the draft");
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -2087,7 +2108,10 @@ note: dont forget the next week focus, and this week focusd was mentioned last w
 
   assert.equal(drafted.statusCode, 200, JSON.stringify(drafted.json()));
   assert.deepEqual(drafted.json().draft.warnings, [], "every figure comes from the instruction");
-  assert.equal(drafted.json().applied, true, "a new page cannot lose anything");
+  assert.equal(drafted.json().applied, false, "the report waits for Proceed");
+
+  const applied = await call(`${AI}&action=apply`, { method: "POST", cookie, body: { draftId: drafted.json().draft.id } });
+  assert.equal(applied.statusCode, 201);
 
   const november = store.pages.find((page) => page.title === "November 2026");
   const week4 = store.pages.find((page) => page.title === "Week 4: November 24–30");
@@ -2117,7 +2141,9 @@ note: dont forget the next week focus, and this week focusd was mentioned last w
 
   const logged = store.ai_messages || [];
   assert.equal(logged.length, 2);
-  assert.equal(logged[1].page_id, week4.id, "the log points at the page that was written");
+  // The page is written on Proceed, after the log row: the draft id is the link.
+  assert.equal(logged[1].page_id, null);
+  assert.ok(logged[1].draft_id, "the log points at the draft that writes the page");
   assert.deepEqual(Object.keys(logged[0]).sort(), Object.keys(logged[1]).sort());
 });
 
@@ -2156,7 +2182,7 @@ test("section numbers and dates are not counted as figures", async () => {
 
   assert.equal(drafted.statusCode, 200);
   assert.deepEqual(drafted.json().draft.warnings, [], "only real figures are checked");
-  assert.equal(drafted.json().applied, true, "so it saves without a click");
+  assert.equal(drafted.json().applied, false, "and it waits for Proceed like everything else");
 });
 
 

@@ -483,13 +483,17 @@ Existing titles are reused (matched case-insensitively under the right parent),
 and the parts that do not exist yet are created on the way down, so a month page
 and its week page appear without anyone making them by hand.
 
-A draft is written **without** Proceed only when it cannot lose anything:
+Nothing is written until **Proceed** is pressed. The report stays in the
+conversation as a draft, and the page changes only on that click:
 
 | Case | What happens |
 |---|---|
-| New page, or a page that is still empty | Saved at once |
+| New page, or a page that is still empty | Preview, then **Proceed** |
 | Replacing or patching a page that has content | Preview, then **Proceed** |
 | Any warning (a figure that cannot be traced) | Preview, then **Proceed** |
+
+**Copy as text** takes the same draft as Markdown, so it can be pasted into the
+editor instead of applied.
 
 "ilagay mo ito sa week 1 ng december" moves the report the assistant just wrote:
 the draft goes back to the model in full (up to 60,000 characters) and it is

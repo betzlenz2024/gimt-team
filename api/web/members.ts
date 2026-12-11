@@ -1081,18 +1081,10 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       ttlSeconds: AI_DRAFT_TTL_SECONDS
     });
 
-    // A draft that cannot lose anything is written straight away: a brand new
-    // page, or one that is still empty. Replacing or patching a page that has
-    // content keeps the Proceed button, because nothing here can undo it.
-    // A warning means a figure could not be traced back to the instruction, so
-    // it is shown before anything is written even when nothing can be lost.
-    const lossless = (target.pageId === null || (targetPage?.content.length ?? 0) === 0)
-      && warnings.length === 0;
-    const applied = lossless ? await applyAiDraftRow(db, row, session) : null;
-    if (applied && applied.status >= 400) {
-      sendJson(response, applied.status, applied.body);
-      return;
-    }
+    // Nothing is written here. The report is a draft in the conversation and the
+    // page changes only when the moderator presses Proceed; a new page used to
+    // be written straight away because nothing could be lost, which put a report
+    // nobody had read onto the page.
 
     const content = targetPage?.content ?? [];
     const previewOperations = operations.map((operation) => ({
@@ -1126,18 +1118,18 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       instruction,
       report: reportText,
       summary: payload.summary || payload.title || null,
-      // A created page has no id until it exists, so the log takes it from the
-      // write that just happened.
-      pageId: target.pageId ?? (applied?.body.page as { id?: string } | undefined)?.id ?? null,
+      // A created page has no id until the draft is applied, so the log keeps
+      // the target page and the draft that will produce the new one.
+      pageId: target.pageId ?? null,
       draftId: row.id
     });
 
     sendJson(response, 200, {
       ok: true,
       needsInput: false,
-      reply: applied ? payload.reply : "Draft prepared for your review. Nothing has been applied yet.",
-      applied: applied !== null,
-      page: applied ? applied.body.page : null,
+      reply: "Draft prepared for your review. Nothing has been applied yet.",
+      applied: false,
+      page: null,
       draft: {
         id: row.id,
         mode: target.mode,
@@ -1205,11 +1197,7 @@ async function recordAiReportSafely(
   }
 }
 
-/**
- * Write a draft to its page. Shared by the `apply` action and the automatic
- * path, so a draft that cannot lose anything is written the same way as one the
- * moderator confirmed.
- */
+/** Write a draft to its page, when the moderator presses Proceed. */
 async function applyAiDraftRow(
   db: SupabaseRestClient,
   row: AiDraftRow,
