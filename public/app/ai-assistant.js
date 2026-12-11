@@ -9,7 +9,7 @@
 // the instruction plus one page — so earlier turns are never re-sent to it.
 
 import { state } from "./state.js";
-import { $, escapeHtml, fetchJson, postJson } from "./utils.js";
+import { $, copyTextToButton, escapeHtml, fetchJson, postJson } from "./utils.js";
 import { loadPages, openPage } from "./pages.js";
 
 const AI_API = "/api/web/members?resource=ai";
@@ -115,6 +115,7 @@ function draftFooter(turn) {
   if (turn.state === "pending") {
     return `<div class="pg-ai-actions">
       <button type="button" class="pg-btn pg-btn-primary" data-ai-apply="${turn.id}">Proceed — apply this draft</button>
+      <button type="button" class="pg-btn" data-ai-copy="${turn.id}">Copy as text</button>
       <button type="button" class="pg-btn" data-ai-cancel="${turn.id}">Cancel</button>
     </div>`;
   }
@@ -373,7 +374,10 @@ async function generate() {
       instruction,
       pageId: targetPageId || null,
       openPageId: page ? page.id : null,
-      history
+      history,
+      // No notes, no report: the assistant asks for them instead of writing
+      // ten sections of generalities.
+      askForNotes: true
     }, { timeoutMs: AI_REQUEST_TIMEOUT_MS });
     if (data.reply) pushTurn({ kind: "reply", text: data.reply });
     if (data.needsInput) {
@@ -476,6 +480,12 @@ function wireEvents() {
     const applyButton = event.target.closest("[data-ai-apply]");
     if (applyButton) {
       applyDraft(applyButton.dataset.aiApply);
+      return;
+    }
+    const copyButton = event.target.closest("[data-ai-copy]");
+    if (copyButton) {
+      const turn = turns.find((item) => item.id === copyButton.dataset.aiCopy);
+      copyTextToButton(turn?.draft?.markdown || "", copyButton, "Copied!");
       return;
     }
     const cancelButton = event.target.closest("[data-ai-cancel]");

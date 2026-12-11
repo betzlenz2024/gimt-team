@@ -3244,3 +3244,106 @@ test("a report with one sentence per section is asked to go deeper", async () =>
   const body = payload.blocks[sectionOne + 1].text;
   assert.ok((body.match(/[.!?](\s|$)/g) ?? []).length >= 2, "section 1 now has more than one sentence");
 });
+
+
+test("a pasted report is a format sample, not the period being written", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  const december = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
+    { id: "dec-w1", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] }
+  ]);
+  nextModelReply = tenSectionReply({ mode: "create", targetPageId: december, targetToggleId: "dec-w1" });
+
+  const sample = [
+    "# Betz Lenz – Weekly Moderation Contribution Report",
+    "## November 15–23, 2026 | Week 3",
+    "",
+    "### Overview",
+    "",
+    "During the third reporting period of November, I handled 63 support ticket conversations.",
+    "",
+    "### 1. Moderation & Community Health",
+    "",
+    "- Handled **63 support ticket conversations**.",
+    "",
+    "### 2. User Support & Onboarding",
+    "",
+    "Continued assisting users with their questions."
+  ].join("\n");
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction: `gawan mo ako ng ganitong format\n\n${sample}\n\ndo my report week 1 of december. Handled 40 support ticket conversations.`,
+      openPageId: december
+    }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.match(lastModelPrompt, /Format sample \(shape only/, "the sample is labelled as shape only");
+  assert.match(lastModelPrompt, /November 15–23, 2026 \| Week 3/, "the sample reaches the model");
+  const instructionPart = lastModelPrompt.slice(lastModelPrompt.indexOf("Instruction:"));
+  assert.doesNotMatch(instructionPart, /November 15–23/, "the sample's period is not the instruction");
+  assert.match(instructionPart, /do my report week 1 of december/);
+  assert.match(instructionPart, /Handled 40 support ticket conversations/);
+});
+
+test("a report with no notes is a question, not a draft", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  nextModelReply = tenSectionReply();
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "do my report week 1 of december", askForNotes: true }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(modelCalls, 0, "nothing is written from an empty instruction");
+  assert.equal(drafted.json().needsInput, true);
+  assert.match(JSON.stringify(drafted.json().questions), /Paste your notes/);
+});
+
+test("notes in the instruction still write the report", async () => {
+  reset();
+  const cookie = await sessionCookie("hist", "Hist");
+  nextModelReply = tenSectionReply();
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: { instruction: "do my report week 1 of december. Handled 40 support ticket conversations.", askForNotes: true }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(modelCalls, 1, "the notes are enough to write");
+  assert.notEqual(drafted.json().needsInput, true);
+});
+
+test("the draft as text keeps headings, lists and table columns", async () => {
+  const { blocksToMarkdown } = await import("../.test-build/src/lib/ai-assistant.js");
+  const markdown = blocksToMarkdown([
+    { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+    { type: "heading", level: 3, text: "1. Moderation & Community Health" },
+    { type: "paragraph", text: "- Handled 63 conversations.\n- Reported 2 issues." },
+    { type: "table", table: { header: true, rows: [["Metric", "Value"], ["Support tickets", "63"]] } }
+  ]);
+
+  assert.match(markdown, /^# Betz Lenz/m);
+  assert.match(markdown, /^### 1\. Moderation & Community Health$/m);
+  assert.match(markdown, /- Handled 63 conversations\.\n- Reported 2 issues\./);
+  assert.match(markdown, /\| Metric \| Value \|/);
+  assert.match(markdown, /\|---\|---\|/);
+  assert.match(markdown, /\| Support tickets \| 63 \|/);
+});
+
+test("the system prompt says a sample is shape and the focus carries forward", async () => {
+  const { buildAiSystemPrompt } = await import("../.test-build/src/lib/ai-assistant.js");
+  const prompt = buildAiSystemPrompt();
+  assert.match(prompt, /A format sample is the layout to copy exactly/);
+  assert.match(prompt, /never appear in the new report unless the notes repeat them/);
+  assert.match(prompt, /Next Week Focus Areas are given as continuity context/);
+  assert.match(prompt, /still pending/);
+});
