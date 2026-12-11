@@ -2092,7 +2092,8 @@ test("a generation that runs too long fails with a clear message, not a hang", a
 const {
   parseReportPeriod,
   findPreviousReportPageId,
-  weekNumberOf
+  weekNumberOf,
+  extractPreviousWeekFocus
 } = await import("../.test-build/src/lib/ai-assistant.js");
 
 test("the month and week are read from the instruction, without the model", () => {
@@ -2150,6 +2151,34 @@ test("the previous report is the week before, or the last week of the month befo
   );
 });
 
+test("a monthly parent page contributes only the immediately preceding week toggle's focus", () => {
+  const november = {
+    title: "November 2026 Community Moderation Monthly Report",
+    content: [
+      {
+        id: "nov-w1", type: "toggle", text: "Week 1: November 1–7", children: [
+          { type: "heading", level: 3, text: "5. Metrics, Figures & Evidence" },
+          { type: "paragraph", text: "Week-one figures must not be included." },
+          { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
+          { type: "paragraph", text: "WRONG WEEK: finish the old faucet checklist." }
+        ]
+      },
+      {
+        id: "nov-w4", type: "toggle", text: "Week 4: November 24–30", children: [
+          { type: "heading", level: 3, text: "5. Metrics, Figures & Evidence" },
+          { type: "paragraph", text: "Week-four-only historical metric: 6,710." },
+          { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
+          { type: "paragraph", text: "Follow up on the two banned-wallet faucet reports until the team responds." }
+        ]
+      }
+    ]
+  };
+
+  const focus = extractPreviousWeekFocus(november, { monthName: "december", weekNumber: 1 });
+  assert.equal(focus, "Follow up on the two banned-wallet faucet reports until the team responds.");
+  assert.doesNotMatch(focus, /WRONG WEEK|6,710|Week-one figures/);
+});
+
 test("last week's report is put in front of the model, and is not copied", async () => {
   reset();
   const cookie = await sessionCookie("nena", "Nena");
@@ -2185,6 +2214,57 @@ test("last week's report is put in front of the model, and is not copied", async
   assert.equal(drafted.json().draft.referencePath, "November 2026 / Week 3: November 15–21");
 
   // Rule 22: the figures of the reference are not the figures of the new report.
+  assert.match(lastSystemPrompt, /Their figures, names, dates and links are not yours/);
+});
+
+test("December Week 1 reads only November Week 4 focus from the parent-page toggle", async () => {
+  reset();
+  const testAdminId = "december-toggle-prev-week";
+  const previousAdminIds = process.env.AI_ASSISTANT_ADMINS;
+  process.env.AI_ASSISTANT_ADMINS = testAdminId;
+  const cookie = await sessionCookie(testAdminId, "Betz");
+  await createPage(cookie, "November 2026 Community Moderation Monthly Report", [
+    { id: "nov-w1", type: "toggle", level: 2, text: "Week 1: November 1–7", children: [
+      { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
+      { type: "paragraph", text: "WRONG WEEK FOCUS: revisit the old checklist." }
+    ] },
+    { id: "nov-w4", type: "toggle", level: 2, text: "Week 4: November 24–30", children: [
+      { type: "heading", level: 3, text: "5. Metrics, Figures & Evidence" },
+      { type: "paragraph", text: "Historical-only metric: 6,710." },
+      { type: "heading", level: 3, text: "7. Next Week Focus Areas" },
+      { type: "paragraph", text: "Follow up on the two banned-wallet faucet reports until the team responds." }
+    ] }
+  ]);
+  const decemberId = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
+    { id: "dec-w1", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] }
+  ]);
+
+  nextModelReply = {
+    ...REPORT_REPLY,
+    mode: "create",
+    targetPageId: decemberId,
+    targetToggleId: "dec-w1",
+    targetPath: ["December 2026 Community Moderation Monthly Report", "Week 1: December 1–7"],
+    title: null
+  };
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction: "Please do my report week 1 of December. Handled 40 support ticket conversations.",
+      openPageId: decemberId
+    }
+  });
+  if (previousAdminIds === undefined) delete process.env.AI_ASSISTANT_ADMINS;
+  else process.env.AI_ASSISTANT_ADMINS = previousAdminIds;
+
+  assert.equal(drafted.statusCode, 200);
+  assert.equal(drafted.json().draft.pageId, decemberId);
+  assert.equal(drafted.json().draft.targetToggleTitle, "Week 1: December 1–7");
+  assert.match(lastModelPrompt, /November 2026 Community Moderation Monthly Report \/ Week 4: November 24–30/);
+  assert.match(lastModelPrompt, /Previous week's Next Week Focus Areas/);
+  assert.match(lastModelPrompt, /Follow up on the two banned-wallet faucet reports until the team responds/);
+  assert.doesNotMatch(lastModelPrompt, /WRONG WEEK FOCUS|Historical-only metric: 6,710/);
   assert.match(lastSystemPrompt, /Their figures, names, dates and links are not yours/);
 });
 

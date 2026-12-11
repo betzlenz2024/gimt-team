@@ -646,6 +646,57 @@ export function extractWeeklyFocus(blocks: PageBlock[]): string {
   return lines.join("\n").slice(0, 3000);
 }
 
+/**
+ * Find the prior report inside a month page whose weeks are toggle blocks.
+ * For week N within the same month, prefer week N-1; at a month boundary,
+ * use the highest-numbered week toggle in the preceding month. If the source
+ * is already a dedicated week page, its content is read directly.
+ */
+export function selectPreviousWeekReport(
+  page: Pick<Page, "title" | "content"> | null,
+  currentPeriod: ReturnType<typeof parseReportPeriod>
+): Pick<Page, "title" | "content"> | null {
+  if (!page) return null;
+  const toggles: Array<{ block: PageBlock; week: number }> = [];
+  const walk = (blocks: PageBlock[]) => {
+    for (const block of blocks ?? []) {
+      if (block.type === "toggle") {
+        const week = weekNumberOf(block.text ?? "");
+        if (week !== null) toggles.push({ block, week });
+      }
+      if (block.children?.length) walk(block.children);
+    }
+  };
+  walk(page.content);
+
+  if (toggles.length === 0) return page as Pick<Page, "title" | "content">;
+
+  const pageMonth = monthNameOfTitle(page.title || "");
+  const sameMonth = Boolean(pageMonth && currentPeriod.monthName === pageMonth);
+  const eligible = sameMonth && currentPeriod.weekNumber !== null
+    ? toggles.filter((item) => item.week < (currentPeriod.weekNumber as number))
+    : toggles;
+  const selectedWeek = sameMonth && currentPeriod.weekNumber !== null
+    ? eligible.filter((item) => item.week === (currentPeriod.weekNumber as number) - 1)
+    : eligible;
+  const source = [...(selectedWeek.length ? selectedWeek : eligible)]
+    .sort((a, b) => b.week - a.week)[0];
+
+  // A week-toggle page was found, but none precedes the requested week. Do not
+  // accidentally combine unrelated report sections from the whole month.
+  return source
+    ? { title: source.block.text?.trim() || page.title, content: source.block.children ?? [] }
+    : null;
+}
+
+export function extractPreviousWeekFocus(
+  page: Pick<Page, "title" | "content"> | null,
+  currentPeriod: ReturnType<typeof parseReportPeriod>
+): string {
+  const previousReport = selectPreviousWeekReport(page, currentPeriod);
+  return previousReport ? extractWeeklyFocus(previousReport.content) : "";
+}
+
 /** The page's blocks with their ids, so the model can address a line to edit. */
 export function pageBlockOutline(page: Page | null): string {
   if (!page || page.content.length === 0) return "";

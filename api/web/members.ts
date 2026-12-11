@@ -39,7 +39,8 @@ import {
   requestAiDraft,
   isConversationalInstruction,
   isInformationalQuestion,
-  extractWeeklyFocus,
+  extractPreviousWeekFocus,
+  selectPreviousWeekReport,
   monthNameOfTitle,
   parseReportPeriod,
   findPreviousReportPageId,
@@ -736,13 +737,39 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
       [outlinedPageId, explicitPageId].filter((id): id is string => Boolean(id))
     );
     const previousReportPage = previousReportId ? await getPageById(db, previousReportId) : null;
+    const selectedPreviousReport = selectPreviousWeekReport(previousReportPage, period);
+    const priorWeekFocus = previousReportPage ? extractPreviousWeekFocus(previousReportPage, period) : "";
+    const previousWeekPage = previousReportPage && selectedPreviousReport
+      ? {
+          ...previousReportPage,
+          ...selectedPreviousReport,
+          // When the source is a month container, keep the reference to the
+          // continuity section only; other week metrics are not this week's facts.
+          content: selectedPreviousReport === previousReportPage || !priorWeekFocus
+            ? selectedPreviousReport.content
+            : [
+                { id: "previous-week-focus-heading", type: "heading" as const, level: 3 as const, text: "7. Next Week Focus Areas" },
+                { id: "previous-week-focus-text", type: "paragraph" as const, text: priorWeekFocus }
+              ]
+        }
+      : null;
 
     // The open page is a shape only when it belongs to the period being written.
     // "November week 4" with the December page open used to copy December.
     const openPageMonth = openReferencePage ? monthNameOfTitle(openReferencePage.title || "") : null;
     const openPageFits = !period.monthName || !openPageMonth || openPageMonth === period.monthName;
-    const shapePage = (openPageFits ? openReferencePage : null) ?? previousReportPage;
-    if (shapePage) referencePath = pathOf(shapePage.id);
+    const shapePage = (openPageFits ? openReferencePage : null) ?? previousWeekPage;
+    if (shapePage) {
+      referencePath = pathOf(shapePage.id);
+      if (
+        previousReportPage &&
+        selectedPreviousReport &&
+        selectedPreviousReport !== previousReportPage &&
+        shapePage.id === previousReportPage.id
+      ) {
+        referencePath = `${referencePath} / ${selectedPreviousReport.title}`;
+      }
+    }
 
     if (aiRateLimitExceeded(aiRequestTimes, session.memberId, AI_RATE_MAX_REQUESTS)) {
       sendJson(response, 429, { ok: false, error: "Too many assistant requests in the last hour. Try again later." });
@@ -787,7 +814,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
         conversationOnly,
         pageOutline,
         subpageText,
-        priorWeekFocus: conversationOnly || !previousReportPage ? null : extractWeeklyFocus(previousReportPage.content),
+        priorWeekFocus: conversationOnly || !previousWeekPage ? null : priorWeekFocus,
         history
       });
     } catch (error) {
@@ -849,7 +876,7 @@ async function handleAiAssistant(request: any, response: any, url: URL): Promise
           exampleReport: conversationOnly || readPage ? null : REPORT_EXAMPLE,
           conversationOnly,
           subpageText: targetSubpages,
-          priorWeekFocus: conversationOnly || !previousReportPage ? null : extractWeeklyFocus(previousReportPage.content),
+          priorWeekFocus: conversationOnly || !previousWeekPage ? null : priorWeekFocus,
           history
         });
         subpageText = targetSubpages;
