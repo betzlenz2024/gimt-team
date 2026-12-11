@@ -2745,7 +2745,7 @@ test("a report that stops at section five is asked for the rest", async () => {
       { type: "heading", level: 2, text: "November Week 4" },
       ...[1, 2, 3, 4, 5].flatMap((number) => [
         { type: "heading", level: 3, text: `${number}. Section ${number}` },
-        { type: "paragraph", text: `This section describes the work recorded in the source notes, how the team handled it during the reporting period, and any relevant follow-up still underway for section ${number}.` }
+        sectionBody(number)
       ])
     ]
   };
@@ -2754,7 +2754,7 @@ test("a report that stops at section five is asked for the rest", async () => {
     summary: "",
     blocks: [6, 7, 8, 9, 10].flatMap((number) => [
       { type: "heading", level: 3, text: `${number}. Section ${number}` },
-      { type: "paragraph", text: `This section describes the work recorded in the source notes, how the team handled it during the reporting period, and any relevant follow-up still underway for section ${number}.` }
+      sectionBody(number)
     ])
   };
 
@@ -2824,7 +2824,7 @@ test("a present but underdeveloped section is rewritten without duplication", as
       { type: "heading", level: 1, text: "Weekly report" },
       ...names.flatMap((name, index) => [
         { type: "heading", level: 3, text: `${index + 1}. ${name}` },
-        { type: "paragraph", text: index === 0 ? "Handled tickets." : detailed }
+        index === 0 ? { type: "paragraph", text: "Handled tickets." } : sectionBody(index + 1)
       ])
     ]
   };
@@ -3027,7 +3027,6 @@ test("sections numbered as h2 still count, so five sections are continued", asyn
   const parentId = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
     { id: "dec-week1", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] }
   ]);
-  const body = (n) => ({ type: "paragraph", text: `Section ${n} describes the moderation work done during the week, the support tickets handled, the members helped, and the issues reported to the technical team for follow up and resolution.` });
   const section = (n, level = 2) => ({ type: "heading", level, text: `${n}. Section ${n}` });
   const opening = [
     { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
@@ -3036,9 +3035,9 @@ test("sections numbered as h2 still count, so five sections are continued", asyn
 
   modelReplies = [
     { ...REPORT_REPLY, mode: "create", targetPageId: parentId, targetToggleId: "dec-week1", title: null,
-      blocks: [...opening, ...[1, 2, 3, 4, 5].flatMap((n) => [section(n), body(n)])] },
+      blocks: [...opening, ...[1, 2, 3, 4, 5].flatMap((n) => [section(n), sectionBody(n)])] },
     { ...REPORT_REPLY, mode: "create", targetPageId: parentId, targetToggleId: "dec-week1", title: null,
-      blocks: [6, 7, 8, 9, 10].flatMap((n) => [section(n), body(n)]) }
+      blocks: [6, 7, 8, 9, 10].flatMap((n) => [section(n), sectionBody(n)]) }
   ];
 
   const drafted = await call(`${AI}&action=draft`, {
@@ -3059,6 +3058,20 @@ test("sections numbered as h2 still count, so five sections are continued", asyn
 
 
 
+/** A section body the template accepts: two sentences, a table in 5, a list in 7. */
+function sectionBody(number) {
+  if (number === 5) {
+    return { type: "table", header: true, rows: [["Metric", "Value"], ["Support tickets", "40"]] };
+  }
+  if (number === 7) {
+    return { type: "paragraph", text: "1. Continue moderation and support.\n2. Follow up on the reported issues." };
+  }
+  return {
+    type: "paragraph",
+    text: `Section ${number} describes the work completed during the reporting period and how it supported community members. It also notes the follow-up still underway, without adding facts that were not supplied.`
+  };
+}
+
 /** Ten numbered sections, so a draft is complete and no continuation is asked for. */
 function tenSectionReply(overrides = {}) {
   const blocks = [
@@ -3067,7 +3080,7 @@ function tenSectionReply(overrides = {}) {
   ];
   for (let n = 1; n <= 10; n += 1) {
     blocks.push({ type: "heading", level: 3, text: `${n}. Section ${n}` });
-    blocks.push({ type: "paragraph", text: `Section ${n} describes the moderation work done during the week, the support tickets handled, the members helped, and the issues reported to the technical team for follow up and resolution.` });
+    blocks.push(sectionBody(n));
   }
   return { ...REPORT_REPLY, title: null, blocks, ...overrides };
 }
@@ -3127,7 +3140,6 @@ test("a report for 'weeek 1' is still completed to ten sections", async () => {
   const parentId = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
     { id: "dec-w1", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] }
   ]);
-  const body = (n) => ({ type: "paragraph", text: `Section ${n} describes the moderation work done during the week, the support tickets handled, the members helped, and the issues reported to the technical team for follow up and resolution.` });
   const section = (n) => ({ type: "heading", level: 3, text: `${n}. Section ${n}` });
   const path = ["December 2026 Community Moderation Monthly Report", "Week 1"];
   const opening = [
@@ -3137,9 +3149,9 @@ test("a report for 'weeek 1' is still completed to ten sections", async () => {
 
   modelReplies = [
     { ...REPORT_REPLY, mode: "create", targetPageId: null, targetPath: path, title: null,
-      blocks: [...opening, ...[1, 2, 3, 4, 5].flatMap((n) => [section(n), body(n)])] },
+      blocks: [...opening, ...[1, 2, 3, 4, 5].flatMap((n) => [section(n), sectionBody(n)])] },
     { ...REPORT_REPLY, mode: "create", targetPageId: null, targetPath: path, title: null,
-      blocks: [6, 7, 8, 9, 10].flatMap((n) => [section(n), body(n)]) }
+      blocks: [6, 7, 8, 9, 10].flatMap((n) => [section(n), sectionBody(n)]) }
   ];
 
   const drafted = await call(`${AI}&action=draft`, {
@@ -3157,4 +3169,78 @@ test("a report for 'weeek 1' is still completed to ten sections", async () => {
     .filter((block) => block.type === "heading" && /^\d+\./.test(block.text))
     .map((block) => Number(block.text.split(".")[0]));
   assert.deepEqual(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "the draft has all ten sections");
+});
+
+
+test("the previous week's report is the shape when the open page is empty", async () => {
+  reset();
+  const cookie = await sessionCookie("hist2", "Hist Two");
+  const november = await createPage(cookie, "November 2026 Community Moderation Monthly Report", [
+    { id: "nov-w3", type: "toggle", level: 2, text: "Week 3: November 15–23", children: [
+      { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+      { type: "paragraph", text: "During the third reporting period of November, the Community Treasury Vault recorded 38 total participants." },
+      { type: "table", header: true, rows: [["Metric", "November 15–23"], ["New Verified", "36"], ["Confirmed Claims", "170"]] }
+    ] }
+  ]);
+  const december = await createPage(cookie, "December 2026 Community Moderation Monthly Report", [
+    { id: "dec-w1", type: "toggle", level: 2, text: "Week 1: December 1–7", children: [] }
+  ]);
+  nextModelReply = tenSectionReply({ mode: "patch", targetPageId: december, targetToggleId: "dec-w1" });
+
+  const drafted = await call(`${AI}&action=draft`, {
+    method: "POST",
+    cookie,
+    body: {
+      instruction: "dit mo ilagay sa weeek 1 ng month of december kung nasang parent page ako ngayon",
+      openPageId: december
+    }
+  });
+
+  assert.equal(drafted.statusCode, 200);
+  assert.match(lastModelPrompt, /Community Treasury Vault recorded 38/, "the November Week 3 report is in the prompt");
+  assert.match(lastModelPrompt, /November 2026 Community Moderation Monthly Report \/ Week 3/, "and it is named as the reference");
+  assert.ok(november, "the November page exists");
+});
+
+
+test("a report with one sentence per section is asked to go deeper", async () => {
+  reset();
+  // Every section is present and every section is one long sentence: this is
+  // what the December Week 1 draft looked like, and the old eighteen-word count
+  // called it complete.
+  const thin = "The reporting period covered community moderation, user support, onboarding questions and the follow-up work recorded in the notes for this week.";
+  const blocks = [
+    { type: "heading", level: 1, text: "Betz Lenz – Weekly Moderation Contribution Report" },
+    { type: "heading", level: 2, text: "December Week 1 (December 1–7, 2026)" }
+  ];
+  for (let n = 1; n <= 10; n += 1) {
+    blocks.push({ type: "heading", level: 3, text: `${n}. Section ${n}` });
+    blocks.push(n === 5
+      ? { type: "table", header: true, rows: [["Metric", "Value"], ["Support tickets", "40"]] }
+      : n === 7
+        ? { type: "paragraph", text: "1. Continue moderation.\n2. Follow up on the reported issues." }
+        : { type: "paragraph", text: thin });
+  }
+  const deeper = {
+    mode: "create", targetPageId: null, newPageParentId: null, title: "Week 1", summary: "", questions: [], operations: [],
+    blocks: [1, 2, 3, 4, 6, 8, 9, 10].flatMap((n) => [
+      { type: "heading", level: 3, text: `${n}. Section ${n}` },
+      { type: "paragraph", text: `Section ${n} describes the work completed during the reporting period and how it supported community members. It also notes the follow-up still underway, without adding facts that were not supplied.` }
+    ])
+  };
+  const replies = [{ mode: "create", targetPageId: null, newPageParentId: null, title: "Week 1", summary: "", questions: [], operations: [], blocks }, deeper];
+  const prompts = [];
+  globalThis.fetch = async (_url, init) => {
+    prompts.push(JSON.parse(init.body).messages[1].content);
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(replies.shift()) }, finish_reason: "stop" }] }) };
+  };
+  process.env.OPENAI_API_KEY = "test-key";
+  const { requestAiDraft } = await import("../.test-build/src/lib/ai-assistant.js");
+  const payload = await requestAiDraft({ instruction: "do my report week 1 of december", page: null, candidates: [], openPageId: null });
+
+  assert.equal(prompts.length, 2, "the thin report is asked for more");
+  assert.match(prompts[1], /too brief to be useful: 1, 2, 3, 4, 6, 8, 9, 10/);
+  const sectionOne = payload.blocks.findIndex((block) => block.type === "heading" && block.level === 3 && block.text.startsWith("1."));
+  const body = payload.blocks[sectionOne + 1].text;
+  assert.ok((body.match(/[.!?](\s|$)/g) ?? []).length >= 2, "section 1 now has more than one sentence");
 });
