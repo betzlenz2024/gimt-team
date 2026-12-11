@@ -534,6 +534,12 @@ const AI_RATE_MAX_DRAFTS = 20;
 const aiRequestTimes = new Map<string, number[]>();
 const aiDraftTimes = new Map<string, number[]>();
 
+/** Clears both buckets. Tests call it between cases; nothing else needs it. */
+export function resetAiRateLimits(): void {
+  aiRequestTimes.clear();
+  aiDraftTimes.clear();
+}
+
 /** Counts this request against a bucket and says whether it was already full. */
 function aiRateLimitExceeded(times: Map<string, number[]>, memberId: string, max: number): boolean {
   const now = Date.now();
