@@ -8,6 +8,7 @@ import {
   deletePage,
   getPageById,
   getPageByShareToken,
+  isPublicGuestPageId,
   isValidShareToken,
   listPageContents,
   listPageShareLinks,
@@ -304,6 +305,35 @@ async function readSession(request: any): Promise<Session | null> {
 async function handlePages(request: any, response: any, url: URL): Promise<void> {
   const action = url.searchParams.get("action") || "list";
   const db = getSupabase();
+
+  // Public: this explicitly allowlisted page ID is guest-readable, but never
+  // writable. Other database IDs remain behind the authenticated editor API.
+  if (action === "public-id") {
+    const id = url.searchParams.get("id") || "";
+    if (String(request.method ?? "GET").toUpperCase() !== "GET") {
+      sendJson(response, 405, { ok: false, error: "Public pages are read-only." });
+      return;
+    }
+    if (!isPublicGuestPageId(id)) {
+      sendJson(response, 404, { ok: false, error: "Page not found." });
+      return;
+    }
+    const page = await getPageById(db, id);
+    if (!page) {
+      sendJson(response, 404, { ok: false, error: "Page not found." });
+      return;
+    }
+    const all = await listPageSummaries(db);
+    const breadcrumb = buildBreadcrumb(all, page.id);
+    const linkedIds = [...collectSubpageIds(page.content)];
+    const trailIds = breadcrumb.slice(0, -1).map((crumb) => crumb.id);
+    const withTokens = await listPageShareLinks(db, [...linkedIds, ...trailIds]);
+    const byId = new Map(withTokens.map((row) => [row.id, row]));
+    const linkedPages = linkedIds.map((linkedId) => byId.get(linkedId)).filter(Boolean);
+    const trail = breadcrumb.map((crumb) => ({ ...crumb, share_token: byId.get(crumb.id)?.share_token }));
+    sendJson(response, 200, { ok: true, page, breadcrumb: trail, linkedPages });
+    return;
+  }
 
   // Public: one page by share token. No login required so a shared link opens.
   if (action === "shared") {

@@ -308,7 +308,7 @@ function sharedHistoryState() {
 function syncSharedHistory(mode, token) {
   const history = globalThis.window?.history;
   if (!history || mode === "none") return;
-  const url = `?page=${encodeURIComponent(token)}`;
+  const url = `/?page=${encodeURIComponent(token)}`;
   if (mode === "replace") history.replaceState(sharedHistoryState(), "", url);
   else history.pushState(sharedHistoryState(), "", url);
 }
@@ -327,6 +327,16 @@ export async function openPageByToken(token, options = {}) {
   if (mode === "replace") sharedTrail = [token];
   else if (mode === "push" && sharedTrail[sharedTrail.length - 1] !== token) sharedTrail.push(token);
   syncSharedHistory(mode, token);
+  return data;
+}
+
+/** Open the one server-allowlisted page ID as a guest read-only page. */
+export async function openPublicPageById(id) {
+  const data = await fetchJson(`${PAGES_API}&action=public-id&id=${encodeURIComponent(id)}`);
+  pagesState().shared = { page: data.page, breadcrumb: data.breadcrumb || [], linkedPages: data.linkedPages || [] };
+  sharedTrail = data.page.share_token ? [data.page.share_token] : [];
+  const history = globalThis.window?.history;
+  if (history?.replaceState) history.replaceState(sharedHistoryState(), "", globalThis.window.location.href);
   return data;
 }
 
@@ -702,7 +712,7 @@ function renderReadonlySubpageLink(block, child, title) {
   // `data-pg-shared-token` lets the shared view open the subpage in place and
   // remember the page it came from, so "← Back" works. The href keeps plain
   // navigation (and open-in-new-tab) working without JavaScript.
-  return `<a class="pg-subpage-link" href="?page=${encodeURIComponent(token)}" data-pg-shared-token="${escapeHtml(token)}">${escapeHtml(title)}</a>`;
+  return `<a class="pg-subpage-link" href="/?page=${encodeURIComponent(token)}" data-pg-shared-token="${escapeHtml(token)}">${escapeHtml(title)}</a>`;
 }
 
 function renderBlock(block, editable) {
@@ -1274,7 +1284,7 @@ export function renderSharedPage() {
         const isCurrent = index === breadcrumb.length - 1;
         const label = escapeHtml(crumb.title || "Untitled");
         if (isCurrent || !crumb.share_token) return `<span class="pg-shared-crumb">${label}</span>`;
-        return `<a class="pg-shared-crumb pg-shared-crumb-link" href="?page=${encodeURIComponent(crumb.share_token)}" data-pg-shared-token="${escapeHtml(crumb.share_token)}">${label}</a>`;
+        return `<a class="pg-shared-crumb pg-shared-crumb-link" href="/?page=${encodeURIComponent(crumb.share_token)}" data-pg-shared-token="${escapeHtml(crumb.share_token)}">${label}</a>`;
       }).join('<span class="pg-shared-crumb-sep" aria-hidden="true"> › </span>')}</p>`
     : "";
   const back = canGoBackShared()

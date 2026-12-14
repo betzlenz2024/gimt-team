@@ -270,6 +270,26 @@ test("a share link opens the page with no login", async () => {
   assert.equal(shared.json().breadcrumb.at(-1).title, "Shared report");
 });
 
+test("the explicitly public page ID is guest-readable but remains read-only", async () => {
+  resetStore();
+  const id = "8d0e424b-36de-4ea9-a0d3-b8a86c04761a";
+  store.pages.push({
+    id, parent_id: null, title: "Guest report", content: [{ id: "p", type: "paragraph", text: "Public text" }],
+    share_token: "0123456789abcdef0123456789abcdef", created_by_member_id: "betz", created_by_member_name: "Betz",
+    created_at: new Date().toISOString(), updated_at: new Date().toISOString(), updated_by_member_id: null
+  });
+
+  const publicPage = await call(`${API}&action=public-id&id=${id}`);
+  assert.equal(publicPage.statusCode, 200);
+  assert.equal(publicPage.json().page.title, "Guest report");
+  assert.equal(publicPage.json().breadcrumb.at(-1).title, "Guest report");
+
+  assert.equal((await call(`${API}&action=public-id&id=6504e0e8-d082-472c-ad25-37e70cb36cf0`)).statusCode, 404);
+  assert.equal((await call(`${API}&action=public-id&id=${id}`, { method: "POST" })).statusCode, 405);
+  assert.equal((await call(`${API}&action=update&id=${id}`, { method: "POST", body: { title: "Changed" } })).statusCode, 401);
+  assert.equal(store.pages[0].title, "Guest report");
+});
+
 test("a shared subpage link reports the linked subpage titles", async () => {
   resetStore();
   const cookie = await sessionCookie("betz", "Betz");
@@ -956,11 +976,11 @@ test("a shared page shows a clickable trail and a Back control once the reader m
     assert.equal(canGoBackShared(), true);
     assert.match(container.innerHTML, /id="pg-shared-back"/);
     assert.match(container.innerHTML, new RegExp(`data-pg-shared-token="${rootToken}"`));
-    assert.match(container.innerHTML, new RegExp(`href="\\?page=${rootToken}"`));
+    assert.match(container.innerHTML, new RegExp(`href="/\\?page=${rootToken}"`));
     // The current page is the last crumb and is not a link.
     assert.doesNotMatch(container.innerHTML, new RegExp(`data-pg-shared-token="${leafToken}"`));
     assert.equal(history.pushed.length, 1);
-    assert.equal(history.pushed[0], `?page=${leafToken}`);
+    assert.equal(history.pushed[0], `/?page=${leafToken}`);
   });
   assert.deepEqual(calls, [rootToken, leafToken]);
 });
@@ -1037,7 +1057,7 @@ test("a logged-in reader still gets the subpage link on a shared page", async ()
 
     renderSharedPage();
 
-    assert.match(container.innerHTML, new RegExp(`<a class="pg-subpage-link" href="\\?page=${token}"`));
+    assert.match(container.innerHTML, new RegExp(`<a class="pg-subpage-link" href="/\\?page=${token}"`));
     assert.doesNotMatch(container.innerHTML, /pg-subpage-static/);
   } finally {
     globalThis.document = previousDocument;
