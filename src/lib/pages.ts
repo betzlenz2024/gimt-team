@@ -5,6 +5,13 @@ import { eq, inList, order, params, type ImageAlign, type ImageWidth, type Page,
 // `share_token` so a single page can be shared by link, and the token never
 // changes once issued.
 
+/** The one page explicitly requested for guest, read-only access by database ID. */
+const PUBLIC_GUEST_PAGE_IDS = new Set(["8d0e424b-36de-4ea9-a0d3-b8a86c04761a"]);
+
+export function isPublicGuestPageId(id: string): boolean {
+  return PUBLIC_GUEST_PAGE_IDS.has(id);
+}
+
 /** A share token is 32 hex characters (16 random bytes). */
 export function createShareToken(): string {
   const bytes = new Uint8Array(16);

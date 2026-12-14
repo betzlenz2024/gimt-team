@@ -274,6 +274,9 @@ dashboard archive. Both only appear once the member is authenticated.
   dashboard chrome (brand bar, Telegram login, nav tabs, Refresh, footer) is
   hidden, so a visitor who holds only the link sees the page content and nothing
   else.
+- **One guest URL by page ID.** The page ID `8d0e424b-36de-4ea9-a0d3-b8a86c04761a`
+  is explicitly allowlisted at the API for `GET` read-only access through
+  `/pages/<id>`. Other page IDs remain private and use the authenticated editor.
 - **Moving around a shared page.** A shared page has no sidebar, so its own
   links are the only way around it. A `subpage` block opens the child page, and
   a trail above the title — `Parent › Child` — is clickable, so a reader can
@@ -332,6 +335,7 @@ within Vercel Hobby's 12-function limit.
 | Route | Auth | Purpose |
 | --- | --- | --- |
 | `GET ?resource=pages&action=shared&token=<token>` | none | One page by share token, plus its breadcrumb. |
+| `GET ?resource=pages&action=public-id&id=<id>` | none | The single explicitly allowlisted guest page; read-only. |
 | `GET ?resource=pages&action=list` | session | Every page (flat list) and the nested tree. |
 | `GET ?resource=pages&action=get&id=<id>` | session | A single page. |
 | `POST ?resource=pages&action=create` | session | Create a page or subpage. Body: `{ parentId, title, content }`. |

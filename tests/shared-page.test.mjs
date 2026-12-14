@@ -112,3 +112,16 @@ test("a share link selects the page panel before the page request resolves", () 
     "the panel must be selected before the page request, so the shell is replaced immediately"
   );
 });
+
+test("a direct page-ID URL tries the guest read-only view before the private editor", () => {
+  const start = main.indexOf("} else if (initialEditorPageId)");
+  const end = main.indexOf("} else {", start + 1);
+  const branch = main.slice(start, end);
+  const switchAt = branch.indexOf('switchTab("pages-shared")');
+  const fetchAt = branch.indexOf("openPublicPageById(initialEditorPageId)");
+  assert.notEqual(switchAt, -1, "the direct route must select the standalone read-only panel");
+  assert.notEqual(fetchAt, -1, "the direct route must ask the public page endpoint first");
+  assert.ok(switchAt < fetchAt, "the guest panel must be selected before the request starts");
+  assert.match(branch, /switchTab\("pages"\)[\s\S]*loadPages\(\)[\s\S]*openPage\(initialEditorPageId/);
+  assert.match(main, /if \(state\.currentTab === "pages-shared"\) return;/);
+});

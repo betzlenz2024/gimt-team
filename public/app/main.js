@@ -10,7 +10,7 @@ import { defaultIssueRange, getIssueUrlParams, loadIssueReport, openIssueReport,
 import { closeMemberDetail, openMemberDetail } from "./member-detail.js";
 import { defaultMemberRange, getMemberUrlParams, initMemberProfileControls, loadMemberProfile, openMemberProfile, renderMemberProfileHeader, showMemberTabButton, updateMemberUrlParams } from "./member-profile.js";
 import { loadMembers } from "./members.js";
-import { getEditorPageIdFromPath, handleEditorPagePopState, handleSharedPopState, initPages, loadPages, openPage, openPageByToken, renderSharedPage } from "./pages.js";
+import { getEditorPageIdFromPath, handleEditorPagePopState, handleSharedPopState, initPages, loadPages, openPage, openPageByToken, openPublicPageById, renderSharedPage } from "./pages.js";
 import { initAiAssistant } from "./ai-assistant.js";
 import { loadProof } from "./proof.js";
 import { initProofReports } from "./proof-reports.js";
@@ -241,6 +241,7 @@ export async function init() {
       showMemberTabButton(false);
       switchTab("home");
     }
+    if (state.currentTab === "pages-shared") return;
     if (handleEditorPagePopState()) {
       switchTab("pages");
       return;
@@ -343,12 +344,18 @@ export async function init() {
         .catch(renderSharedPage);
       window.addEventListener("popstate", handleSharedPopState);
     } else if (initialEditorPageId) {
-      // Private editor routes identify a page by its database id; shared pages
-      // continue to use ?page=<share token> and their public read-only view.
+      // Try the explicitly public, read-only ID route first. Other IDs fall
+      // back to the existing session-gated editor behavior.
       document.body.dataset.homeContinued = "true";
-      switchTab("pages");
-      await loadPages();
-      await openPage(initialEditorPageId, { history: "none" });
+      switchTab("pages-shared");
+      window.addEventListener("popstate", handleSharedPopState);
+      openPublicPageById(initialEditorPageId)
+        .then(renderSharedPage)
+        .catch(() => {
+          switchTab("pages");
+          return loadPages().then(() => openPage(initialEditorPageId, { history: "none" }));
+        })
+        .catch((error) => console.warn("Could not open page route", error));
     } else {
       // Issue links use the canonical category list; defer only that deep link,
       // never the ordinary Home screen, until the category request completes.
